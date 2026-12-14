@@ -28,7 +28,7 @@ Recommended selections (use the labels your dashboard shows):
 | Authentication information | Yes | The extension stores the local opencode server username/password and bridge token; website credentials are only handled if the user asks the agent to type them. |
 | Website content | Yes | Page text, DOM, screenshots, console output, and form values are sent to the local opencode service at the user's direction. |
 | Form data | Yes | The agent can read and fill forms. |
-| Web browsing activity | Yes | The active tab URL/title, open-tab list, and tab-group data are used for the agent's context. |
+| Web browsing activity | Yes | The active tab URL/title and open-tab list are used for the agent's context. |
 | Personal communications | Yes | The agent can read messages or email if the user points it at such a page. |
 | User-generated content | Yes | Page content and workflow instructions are user-directed content. |
 

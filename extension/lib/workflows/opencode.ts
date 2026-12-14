@@ -131,32 +131,90 @@ export async function health(): Promise<boolean> {
 
 export async function createSession(title: string): Promise<CreatedSession> {
   const api = await client()
-  const auto = await settings.opencodeAutoDiscover.getValue().catch(() => true)
-  const endpoint = await settings.opencodeEndpoint.getValue().catch(() => null)
-  const directory = auto && endpoint?.directory ? endpoint.directory : undefined
+  // No directory from the shared bridge: a workflow must not run in whichever
+  // project happened to own the bridge.
   const session: SessionInfo = await api.session.create(
-    { title, ...(directory ? { location: { directory } } : {}) },
+    { title },
     { signal: AbortSignal.timeout(20_000) },
   )
   return { id: session.id, title: session.title }
 }
 
+/** Pick the requested model, or the server default when the catalog no longer has it. */
+async function resolveModel(
+  api: Awaited<ReturnType<typeof client>>,
+  preferred: { providerID: string; modelID: string },
+): Promise<{ providerID: string; modelID: string; variants: string[] }> {
+  try {
+    const result = await api.model.list(undefined, { signal: AbortSignal.timeout(10_000) })
+    const available = (result.data ?? []).filter((entry) => entry.enabled !== false)
+    const match = available.find(
+      (entry) => entry.providerID === preferred.providerID && entry.modelID === preferred.modelID,
+    )
+    if (match) {
+      return {
+        providerID: match.providerID,
+        modelID: match.modelID,
+        variants: (match.variants ?? []).map((item) => item.id),
+      }
+    }
+    const fallback = await api.model.default(undefined, { signal: AbortSignal.timeout(10_000) }).catch(() => null)
+    const fallbackModel = fallback?.data
+    const preferredFallback = fallbackModel
+      ? available.find(
+          (entry) =>
+            entry.providerID === fallbackModel.providerID && entry.modelID === fallbackModel.modelID,
+        )
+      : undefined
+    const pick = preferredFallback ?? available[0]
+    if (!pick) return { ...preferred, variants: [] }
+    return {
+      providerID: pick.providerID,
+      modelID: pick.modelID,
+      variants: (pick.variants ?? []).map((item) => item.id),
+    }
+  } catch {
+    return { ...preferred, variants: [] }
+  }
+}
+
+/** Pick the requested agent, or a primary agent when the catalog no longer has it. */
+async function resolveAgent(
+  api: Awaited<ReturnType<typeof client>>,
+  preferred: string,
+): Promise<string | null> {
+  try {
+    const result = await api.agent.list(undefined, { signal: AbortSignal.timeout(10_000) })
+    const primary = (result.data ?? []).filter((entry) => entry.mode === 'primary' && !entry.hidden)
+    if (primary.some((entry) => entry.id === preferred)) return preferred
+    const fallback = primary.find((entry) => entry.id === 'build') ?? primary[0]
+    return fallback?.id ?? null
+  } catch {
+    return preferred
+  }
+}
+
 export async function promptAsync(sessionId: string, body: PromptBody): Promise<void> {
   const api = await client()
   if (body.agent) {
-    await api.session.switchAgent(
-      { sessionID: sessionId, agent: body.agent },
-      { signal: AbortSignal.timeout(15_000) },
-    )
+    const resolvedAgent = await resolveAgent(api, body.agent)
+    if (resolvedAgent) {
+      await api.session.switchAgent(
+        { sessionID: sessionId, agent: resolvedAgent },
+        { signal: AbortSignal.timeout(15_000) },
+      )
+    }
   }
   if (body.model) {
+    const resolved = await resolveModel(api, body.model)
+    const variant = body.variant && resolved.variants.includes(body.variant) ? body.variant : undefined
     await api.session.switchModel(
       {
         sessionID: sessionId,
         model: {
-          providerID: body.model.providerID,
-          id: body.model.modelID,
-          ...(body.variant ? { variant: body.variant } : {}),
+          providerID: resolved.providerID,
+          id: resolved.modelID,
+          ...(variant ? { variant } : {}),
         },
       },
       { signal: AbortSignal.timeout(15_000) },

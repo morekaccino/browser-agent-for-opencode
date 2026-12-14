@@ -5,18 +5,15 @@ import './design/tokens.css'
 import App from './App'
 import './styles.css'
 import { settings } from '../../lib/settings'
-import { applyPaletteToCss, resolveMode, seedToPalette } from '../../lib/theme'
+import { resolveMode } from '../../lib/theme'
 
 async function applyTheme(): Promise<void> {
-  const [seed, mode] = await Promise.all([settings.themeSeed.getValue(), settings.themeMode.getValue()])
-  const resolved = resolveMode(mode)
-  document.documentElement.dataset.theme = resolved
-  applyPaletteToCss(seedToPalette(seed, resolved))
+  const mode = await settings.themeMode.getValue()
+  document.documentElement.dataset.theme = resolveMode(mode)
 }
 
 void applyTheme()
 
-settings.themeSeed.watch(() => void applyTheme())
 settings.themeMode.watch(() => void applyTheme())
 window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
   void settings.themeMode.getValue().then((mode) => {

@@ -4,6 +4,7 @@ import type { BridgeStatus } from '../../../lib/protocol'
 import { PRIVACY_URL, PRIVACY_VERSION, settings } from '../../../lib/settings'
 import { Button, Switch } from '../design/primitives'
 import { ConnectView } from '../chat/ConnectView'
+import { Icon } from '../design/Icon'
 
 type Step = 'welcome' | 'privacy' | 'connect'
 
@@ -84,21 +85,21 @@ export function OnboardingFlow({
           </p>
           <div className="onboarding-features">
             <div>
-              <span className="msym" aria-hidden="true">visibility</span>
+              <Icon name="visibility" />
               <div>
                 <strong>See the page</strong>
                 <p>Snapshots, console output, and screenshots give the agent context.</p>
               </div>
             </div>
             <div>
-              <span className="msym" aria-hidden="true">ads_click</span>
+              <Icon name="ads_click" />
               <div>
                 <strong>Act on it</strong>
                 <p>Click, type, navigate, and manage tabs while you keep browsing.</p>
               </div>
             </div>
             <div>
-              <span className="msym" aria-hidden="true">schedule</span>
+              <Icon name="schedule" />
               <div>
                 <strong>Run it later</strong>
                 <p>Scheduled workflows are read-only unless you explicitly allow submissions.</p>
@@ -138,19 +139,19 @@ export function OnboardingFlow({
           </p>
           <ul className="onboarding-privacy-list">
             <li>
-              <span className="msym" aria-hidden="true">travel_explore</span>
+              <Icon name="travel_explore" />
               <span><strong>What can be sent.</strong> Page text, form values, URLs, tab titles, console logs, screenshots, and attached files.</span>
             </li>
             <li>
-              <span className="msym" aria-hidden="true">hub</span>
+              <Icon name="hub" />
               <span><strong>Where it goes.</strong> Your local opencode service, then your AI model provider. Their policy applies to that request.</span>
             </li>
             <li>
-              <span className="msym" aria-hidden="true">touch_app</span>
+              <Icon name="touch_app" />
               <span><strong>What the agent can do.</strong> Click, type, navigate, read the console, take screenshots, and run JavaScript through Chrome's debugger.</span>
             </li>
             <li>
-              <span className="msym" aria-hidden="true">visibility_off</span>
+              <Icon name="visibility_off" />
               <span><strong>What the developer sees.</strong> Nothing. No developer server, analytics, ads, or data sale.</span>
             </li>
           </ul>

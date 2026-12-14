@@ -120,11 +120,14 @@ export function ChatView({
       models={opencode.models}
       modelValue={opencode.model ? `${opencode.model.providerID}/${opencode.model.modelID}` : ''}
       onModelChange={opencode.chooseModel}
+      onModelsRefresh={() => void opencode.refreshModels()}
       includeContext={includeContext}
       contextLabel={mode === 'compact' ? (tab.title ? 'Page' : 'No page') : tab.title || 'No page'}
       onOpenContext={() => setContextSheetOpen(true)}
       showContextChip={mode === 'compact' || !tab.url}
       commands={opencode.commands}
+      skills={opencode.skills}
+      mentionAgents={opencode.mentionAgents}
       agents={opencode.agents}
       agent={opencode.agent}
       onAgentChange={opencode.setAgent}
@@ -145,7 +148,7 @@ export function ChatView({
             currentId={opencode.currentId}
             statuses={opencode.statuses}
             loaded={opencode.sessionsLoaded}
-            onSelect={opencode.setCurrentId}
+            onSelect={(id) => void opencode.selectSession(id)}
             onNew={() => void opencode.newSession()}
             onRename={(id, title) => void opencode.renameSession(id, title)}
             onDelete={(id) => void opencode.deleteSession(id)}
@@ -206,7 +209,7 @@ export function ChatView({
         statuses={opencode.statuses}
         loaded={opencode.sessionsLoaded}
         onSelect={(id) => {
-          opencode.setCurrentId(id)
+          void opencode.selectSession(id)
           setSessionSheetOpen(false)
         }}
         onNew={() => {

@@ -32,6 +32,12 @@ export async function markAutomationWindow(sessionID: string, windowId: number):
   }).catch(() => {})
 }
 
+export async function isAutomationWindowId(windowId: number): Promise<boolean> {
+  if (!Number.isInteger(windowId)) return false
+  const map = (await automationWindowsItem.getValue().catch((): Record<string, number> => ({}))) ?? {}
+  return Object.values(map).includes(windowId)
+}
+
 export async function forgetAutomationWindow(windowId: number): Promise<void> {
   if (!Number.isInteger(windowId)) return
   await withLock(async () => {

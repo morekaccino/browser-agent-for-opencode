@@ -31,8 +31,12 @@ function handleAction(kind: string, params: Record<string, any>): string | Promi
       return hoverElement(resolveTarget(params))
     case 'highlight':
       return highlightElement(resolveTarget(params))
-    case 'type':
-      return typeIntoElement(resolveTarget(params), String(params.text ?? ''), { clear: params.clear, submit: params.submit })
+    case 'type': {
+      // `text` is the value to type; `target_text` selects the element. Reusing
+      // one field for both made the tool search for the value it was typing.
+      const target = resolveTarget({ ref: params.ref, selector: params.selector, text: params.target_text })
+      return typeIntoElement(target, String(params.text ?? ''), { clear: params.clear, submit: params.submit })
+    }
     case 'press': {
       const target = params.ref || params.selector || params.text ? resolveTarget(params) : null
       return pressKey(target, String(params.key ?? 'Enter'))

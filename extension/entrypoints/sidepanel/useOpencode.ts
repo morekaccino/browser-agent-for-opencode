@@ -11,20 +11,55 @@ import type {
   V2Event,
 } from '@opencode/client'
 import { basicAuthHeader } from '../../lib/auth'
+import { isAutomationWindowId } from '../../lib/automation-windows'
 import {
-  bindSessionWindow,
-  forgetSession,
   sessionForWindow,
-  sessionOwnedByOtherWindow,
   sessionsBoundToOtherWindows,
+  watchSessionWindows,
+  windowForSession,
 } from '../../lib/routing'
 import { settings } from '../../lib/settings'
+import { callBackground, getWindowId } from './rpc'
 
 export type SessionRunStatus = 'idle' | 'busy' | 'retry'
 
 /** A session is "working" while it is running or retrying a failed model call. */
 export function isRunActive(status: SessionRunStatus | undefined): boolean {
   return status === 'busy' || status === 'retry'
+}
+
+type BindResult = 'ok' | 'no-window' | 'other-window' | 'failed'
+
+const NO_WINDOW_ERROR = 'This panel has not found its Chrome window yet. Click inside the panel and try again.'
+const OTHER_WINDOW_ERROR = 'This session belongs to another Chrome window. Start a new session for this window.'
+
+/**
+ * Sent with the first message after a session that started elsewhere (the
+ * desktop app, the CLI) is attached to this Chrome window, so the agent knows
+ * it can now drive the browser and only this window.
+ */
+const BROWSER_ATTACH_NOTE = [
+  'The user continued this session in their Chrome browser so you can act on their behalf here.',
+  "The browser_* tools now work in this panel's Chrome window only; other Chrome windows belong to other sessions and are never available to you.",
+  'Take a fresh browser_snapshot before acting, because the page may differ from anything discussed earlier.',
+].join(' ')
+const BIND_FAILED_ERROR = 'Could not bind this session to this Chrome window. Try again.'
+
+/** Ask the background worker to bind this session to the panel's window. */
+async function bindSessionToWindow(sessionID: string): Promise<BindResult> {
+  const windowId = await getWindowId()
+  if (windowId == null) return 'no-window'
+  try {
+    return (await callBackground<boolean>('session.bind', { sessionID })) ? 'ok' : 'other-window'
+  } catch {
+    return 'failed'
+  }
+}
+
+function bindErrorMessage(result: Exclude<BindResult, 'ok'>): string {
+  if (result === 'no-window') return NO_WINDOW_ERROR
+  if (result === 'failed') return BIND_FAILED_ERROR
+  return OTHER_WINDOW_ERROR
 }
 
 export interface ModelOption {
@@ -40,6 +75,86 @@ export interface ModelOption {
   /** Whether the model accepts image input (enables context screenshots). */
   supportsImages: boolean
   limit?: number
+}
+
+export interface SkillOption {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface MentionAgentOption {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface MentionRange {
+  start: number
+  end: number
+  text: string
+}
+
+export interface MentionAttachments {
+  skills: Array<{ id: string; mention: MentionRange }>
+  agents: Array<{ name: string; mention: MentionRange }>
+}
+
+/** Parse the leading slash command the same way opencode does. */
+export function parseSlashCommand(raw: string): { name: string; args: string } | null {
+  if (!raw.startsWith('/')) return null
+  const whitespace = raw.search(/\s/)
+  const name = raw.slice(1, whitespace === -1 ? undefined : whitespace)
+  if (!name) return null
+  const args = whitespace === -1 ? '' : raw.slice(whitespace).trim()
+  return { name, args }
+}
+
+/** Find selected @skill and @agent mentions in submitted text. */
+export function buildMentionAttachments(
+  text: string,
+  skills: SkillOption[],
+  agents: MentionAgentOption[],
+  offset = 0,
+): MentionAttachments {
+  const candidates = [
+    ...skills
+      .filter((skill) => skill.id)
+      .map((skill) => ({ kind: 'skill' as const, token: skill.id })),
+    ...agents
+      .filter((agent) => agent.name)
+      .map((agent) => ({ kind: 'agent' as const, token: agent.name })),
+  ].sort((a, b) => b.token.length - a.token.length)
+  const result: MentionAttachments = { skills: [], agents: [] }
+  let index = 0
+  while (index < text.length) {
+    const at = text.indexOf('@', index)
+    if (at < 0) break
+    if (at > 0 && !/\s/.test(text[at - 1] ?? '')) {
+      index = at + 1
+      continue
+    }
+    const rest = text.slice(at + 1)
+    const match = candidates.find((candidate) => {
+      if (!rest.startsWith(candidate.token)) return false
+      const next = rest[candidate.token.length]
+      return next == null || !/[A-Za-z0-9_.-]/.test(next)
+    })
+    if (!match) {
+      index = at + 1
+      continue
+    }
+    const end = at + 1 + match.token.length
+    const mention: MentionRange = {
+      start: at + offset,
+      end: end + offset,
+      text: text.slice(at, end),
+    }
+    if (match.kind === 'skill') result.skills.push({ id: match.token, mention })
+    else result.agents.push({ name: match.token, mention })
+    index = end
+  }
+  return result
 }
 
 export interface UiMessage {
@@ -226,6 +341,7 @@ export function useOpencode(
 
   const [health, setHealth] = useState<'unknown' | 'ok' | 'down'>('unknown')
   const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [otherWindowSessions, setOtherWindowSessions] = useState<Set<string>>(() => new Set())
   const [sessionsLoaded, setSessionsLoaded] = useState(false)
   const [currentId, setCurrentId] = useState<string | null>(null)
   const [messages, setMessages] = useState<UiMessage[]>([])
@@ -237,7 +353,9 @@ export function useOpencode(
   const [models, setModels] = useState<ModelOption[]>([])
   const [pendingSend, setPendingSend] = useState<{ text: string; files: string[] } | null>(null)
   const [commands, setCommands] = useState<{ name: string; description?: string }[]>([])
+  const [skills, setSkills] = useState<SkillOption[]>([])
   const [agents, setAgents] = useState<{ id: string; name: string; description?: string }[]>([])
+  const [mentionAgents, setMentionAgents] = useState<MentionAgentOption[]>([])
   const [agent, setAgentState] = useState('build')
   const [variant, setVariantState] = useState<string | null>(null)
   const [model, setModel] = useState<{ providerID: string; modelID: string } | null>(null)
@@ -248,6 +366,21 @@ export function useOpencode(
 
   const modelsRef = useRef<ModelOption[]>([])
   modelsRef.current = models
+
+  const modelRef = useRef<{ providerID: string; modelID: string } | null>(null)
+  modelRef.current = model
+  const modelsToken = useRef(0)
+
+  const agentRef = useRef(agent)
+  agentRef.current = agent
+  const agentsRef = useRef<Array<{ id: string }>>([])
+  agentsRef.current = agents
+  /** Session that must receive BROWSER_ATTACH_NOTE with its next message. */
+  const pendingAttachNotice = useRef<string | null>(null)
+  const agentResolved = useRef(false)
+  const agentsToken = useRef(0)
+  const commandsToken = useRef(0)
+  const skillsToken = useRef(0)
 
   const statusesRef = useRef<Record<string, SessionRunStatus>>({})
   statusesRef.current = statuses
@@ -294,26 +427,50 @@ export function useOpencode(
         cursor = result.cursor.next ?? undefined
         if (!cursor || result.data.length === 0) break
       }
+      const taken = windowId != null ? await sessionsBoundToOtherWindows(windowId) : new Set<string>()
+      setOtherWindowSessions(taken)
       setSessions(all)
       setSessionsLoaded(true)
       if (currentIdRef.current && !all.some((session) => session.id === currentIdRef.current)) {
         currentIdRef.current = null
         setCurrentId(null)
+      } else if (currentIdRef.current && taken.has(currentIdRef.current)) {
+        const owner = await windowForSession(currentIdRef.current)
+        if (owner != null && !(await isAutomationWindowId(owner))) {
+          currentIdRef.current = null
+          setCurrentId(null)
+        }
       }
       if (!currentIdRef.current && windowId != null) {
         const saved = await sessionForWindow(windowId)
-        let preferred = saved ? all.find((session) => session.id === saved) : undefined
-        if (!preferred && windowId != null) {
-          const taken = await sessionsBoundToOtherWindows(windowId)
-          preferred = all.find((session) => !taken.has(session.id))
-        }
-        const first = preferred ?? all[0]
-        if (first) setCurrentId(first.id)
+        const preferred = saved && !taken.has(saved) ? all.find((session) => session.id === saved) : undefined
+        // Never adopt an arbitrary session; a window starts with its own saved
+        // session or an empty composer that creates a fresh one on send.
+        if (preferred) setCurrentId(preferred.id)
       }
     } catch {
       /* server down; health check surfaces it */
     }
   }, [client, windowId])
+
+  useEffect(() => {
+    if (windowId == null) {
+      setOtherWindowSessions(new Set())
+      return
+    }
+    let cancelled = false
+    const update = () => {
+      void sessionsBoundToOtherWindows(windowId).then((taken) => {
+        if (!cancelled) setOtherWindowSessions(taken)
+      })
+    }
+    update()
+    const unwatch = watchSessionWindows(update)
+    return () => {
+      cancelled = true
+      unwatch()
+    }
+  }, [windowId])
 
   useEffect(() => {
     if (health !== 'ok') return
@@ -323,8 +480,31 @@ export function useOpencode(
   // Remember this window's session so browser tools from the agent are routed
   // to the same Chrome window, and so a second side panel gets its own session.
   useEffect(() => {
-    if (!currentId || windowId == null) return
-    void bindSessionWindow(currentId, windowId)
+    if (!currentId) return
+    let cancelled = false
+    void (async () => {
+      // No owner means the session came from outside this browser (the desktop
+      // app or the CLI). Attaching it here is a transition the agent must know
+      // about before it reaches for a browser tool.
+      const previousOwner = await windowForSession(currentId)
+      const result = await bindSessionToWindow(currentId)
+      if (cancelled || currentIdRef.current !== currentId) return
+      if (result === 'other-window') {
+        // Workflow run sessions belong to their automation window; viewing one
+        // from the panel is allowed, but user windows never share sessions.
+        const owner = await windowForSession(currentId)
+        if (owner != null && (await isAutomationWindowId(owner))) return
+        if (cancelled || currentIdRef.current !== currentId) return
+        currentIdRef.current = null
+        setCurrentId(null)
+        setLastError(OTHER_WINDOW_ERROR)
+        return
+      }
+      if (result === 'ok' && previousOwner == null) pendingAttachNotice.current = currentId
+    })()
+    return () => {
+      cancelled = true
+    }
   }, [currentId, windowId])
 
   // Mark sessions that are already running when the panel opens.
@@ -350,56 +530,67 @@ export function useOpencode(
   }, [health, client])
 
   // ---- models -----------------------------------------------------------------------------
+  const refreshModels = useCallback(async () => {
+    const token = ++modelsToken.current
+    try {
+      const [modelResult, providerResult, defaultResult] = await Promise.all([
+        client.model.list(undefined, { signal: AbortSignal.timeout(15000) }),
+        client.provider.list(undefined, { signal: AbortSignal.timeout(15000) }).catch(() => ({ data: [] })),
+        client.model.default(undefined, { signal: AbortSignal.timeout(15000) }).catch(() => null),
+      ])
+      if (token !== modelsToken.current) return
+      const providerNames = new Map((providerResult.data ?? []).map((provider) => [provider.id, provider.name]))
+      const options: ModelOption[] = []
+      for (const entry of modelResult.data ?? []) {
+        if (entry.enabled === false) continue
+        const providerName = providerNames.get(entry.providerID) ?? entry.providerID
+        options.push({
+          value: `${entry.providerID}/${entry.modelID}`,
+          label: `${providerName} · ${entry.name ?? entry.modelID}`,
+          providerID: entry.providerID,
+          providerName,
+          modelID: entry.modelID,
+          name: entry.name ?? entry.modelID,
+          variants: (entry.variants ?? []).map((item) => item.id),
+          supportsImages: supportsImages(entry),
+          limit: typeof entry.limit?.context === 'number' ? entry.limit.context : undefined,
+        })
+      }
+      options.sort((a, b) => a.label.localeCompare(b.label))
+      setModels(options)
+
+      const saved = await settings.lastModel.getValue()
+      if (token !== modelsToken.current) return
+      const available = (ref: { providerID: string; modelID: string } | null) =>
+        !!ref && options.some((option) => option.providerID === ref.providerID && option.modelID === ref.modelID)
+      const current = modelRef.current
+      let next = available(current)
+        ? current
+        : available(saved)
+          ? saved
+          : null
+      if (!next) {
+        const fallback = defaultResult?.data
+        if (fallback && available({ providerID: fallback.providerID, modelID: fallback.modelID })) {
+          next = { providerID: fallback.providerID, modelID: fallback.modelID }
+        } else if (options[0]) {
+          next = { providerID: options[0].providerID, modelID: options[0].modelID }
+        }
+        if (next) void settings.lastModel.setValue(next)
+      }
+      setModel(next)
+    } catch {
+      /* providers endpoint unavailable */
+    }
+  }, [client])
+
   useEffect(() => {
     if (health !== 'ok') return
-    let cancelled = false
-    void (async () => {
-      try {
-        const [modelResult, providerResult, defaultResult] = await Promise.all([
-          client.model.list(undefined, { signal: AbortSignal.timeout(15000) }),
-          client.provider.list(undefined, { signal: AbortSignal.timeout(15000) }).catch(() => ({ data: [] })),
-          client.model.default(undefined, { signal: AbortSignal.timeout(15000) }).catch(() => null),
-        ])
-        if (cancelled) return
-        const providerNames = new Map((providerResult.data ?? []).map((provider) => [provider.id, provider.name]))
-        const options: ModelOption[] = []
-        for (const entry of modelResult.data ?? []) {
-          if (entry.enabled === false) continue
-          const providerName = providerNames.get(entry.providerID) ?? entry.providerID
-          options.push({
-            value: `${entry.providerID}/${entry.modelID}`,
-            label: `${providerName} · ${entry.name ?? entry.modelID}`,
-            providerID: entry.providerID,
-            providerName,
-            modelID: entry.modelID,
-            name: entry.name ?? entry.modelID,
-            variants: (entry.variants ?? []).map((item) => item.id),
-            supportsImages: supportsImages(entry),
-            limit: typeof entry.limit?.context === 'number' ? entry.limit.context : undefined,
-          })
-        }
-        options.sort((a, b) => a.label.localeCompare(b.label))
-        setModels(options)
-
-        const saved = await settings.lastModel.getValue()
-        if (saved && options.some((option) => option.providerID === saved.providerID && option.modelID === saved.modelID)) {
-          setModel(saved)
-          return
-        }
-        const fallback = defaultResult?.data
-        if (fallback && options.some((option) => option.providerID === fallback.providerID && option.modelID === fallback.modelID)) {
-          setModel({ providerID: fallback.providerID, modelID: fallback.modelID })
-        } else if (options[0]) {
-          setModel({ providerID: options[0].providerID, modelID: options[0].modelID })
-        }
-      } catch {
-        /* providers endpoint unavailable */
-      }
-    })()
+    void refreshModels()
     return () => {
-      cancelled = true
+      modelsToken.current++
     }
-  }, [health, client])
+  }, [health, refreshModels])
 
   // ---- message loading ---------------------------------------------------------------------
   const loadMessages = useCallback(
@@ -509,63 +700,106 @@ export function useOpencode(
     }
   }, [health, client, currentId])
 
-  // ---- commands ----------------------------------------------------------------------------
+  // ---- agents (build / plan / …) -----------------------------------------------------------
+  const refreshAgents = useCallback(async () => {
+    const token = ++agentsToken.current
+    try {
+      const result = await client.agent.list(undefined, { signal: AbortSignal.timeout(10000) })
+      if (token !== agentsToken.current) return
+      const entries = result.data ?? []
+      if (entries.length === 0) return
+      const primary = entries
+        .filter((entry) => entry.mode === 'primary' && !entry.hidden)
+        .map((entry) => ({ id: entry.id, name: entry.name, description: entry.description }))
+      setAgents(primary)
+      setMentionAgents(
+        entries
+          .filter((entry) => entry.mode !== 'primary' && !entry.hidden)
+          .map((entry) => ({ id: entry.id, name: entry.name, description: entry.description })),
+      )
+      const saved = await settings.lastAgent.getValue().catch(() => '')
+      if (token !== agentsToken.current) return
+      if (primary.length === 0) {
+        agentResolved.current = true
+        return
+      }
+      const available = (id: string | undefined): id is string =>
+        !!id && primary.some((entry) => entry.id === id)
+      const current = agentRef.current
+      let next: string | null = null
+      let persist = false
+      if (!agentResolved.current && available(saved)) {
+        next = saved
+      } else if (available(current)) {
+        next = current
+      } else if (available(saved)) {
+        next = saved
+      } else {
+        next = primary.find((entry) => entry.id === 'build')?.id ?? primary[0]?.id ?? null
+        persist = true
+      }
+      agentResolved.current = true
+      if (!next) return
+      if (persist || !available(saved)) void settings.lastAgent.setValue(next)
+      if (next !== current) setAgentState(next)
+    } catch {
+      /* agents endpoint unavailable */
+    }
+  }, [client])
+
   useEffect(() => {
     if (health !== 'ok') return
-    let cancelled = false
-    void (async () => {
-      try {
-        const result = await client.command.list(undefined, { signal: AbortSignal.timeout(10000) })
-        if (!cancelled) setCommands((result.data ?? []).map((command) => ({ name: command.name, description: command.description })))
-      } catch {
-        /* command endpoint unavailable */
-      }
-    })()
+    void refreshAgents()
     return () => {
-      cancelled = true
+      agentsToken.current++
     }
-  }, [health, client])
+  }, [health, refreshAgents])
 
-  const runCommand = useCallback(
-    async (raw: string): Promise<boolean> => {
-      const id = currentIdRef.current
-      if (!id) return false
-      const match = /^\/(\S+)\s*([\s\S]*)$/.exec(raw.trim())
-      if (!match) return false
-      const command = match[1] ?? ''
-      if (!command) return false
-      if (windowId != null && (await sessionOwnedByOtherWindow(id, windowId))) {
-        setLastError('This session is active in another Chrome window. Use the session for this window instead.')
-        return false
-      }
-      if (windowId != null) await bindSessionWindow(id, windowId)
-      const args = (match[2] ?? '').trim()
-      setLastError(null)
-      setStatuses((prev) => ({ ...prev, [id]: 'busy' }))
-      try {
-        if (model) {
-          await client.session.switchModel(
-            {
-              sessionID: id,
-              model: {
-                providerID: model.providerID,
-                id: model.modelID,
-                ...(variant ? { variant } : {}),
-              },
-            },
-            { signal: AbortSignal.timeout(15000) },
-          )
-        }
-        await client.session.command({ sessionID: id, name: command, text: args }, { signal: AbortSignal.timeout(30000) })
-        return true
-      } catch (error) {
-        setLastError(errorMessage(error))
-        setStatuses((prev) => ({ ...prev, [id]: 'idle' }))
-        return false
-      }
-    },
-    [client, model, variant, windowId],
-  )
+  // ---- commands ----------------------------------------------------------------------------
+  const refreshCommands = useCallback(async () => {
+    const token = ++commandsToken.current
+    try {
+      const result = await client.command.list(undefined, { signal: AbortSignal.timeout(10000) })
+      if (token !== commandsToken.current) return
+      setCommands((result.data ?? []).map((command) => ({ name: command.name, description: command.description })))
+    } catch {
+      /* command endpoint unavailable */
+    }
+  }, [client])
+
+  useEffect(() => {
+    if (health !== 'ok') return
+    void refreshCommands()
+    return () => {
+      commandsToken.current++
+    }
+  }, [health, refreshCommands])
+
+  // ---- skills ------------------------------------------------------------------------------
+  const refreshSkills = useCallback(async () => {
+    const token = ++skillsToken.current
+    try {
+      const result = await client.skill.list(undefined, { signal: AbortSignal.timeout(10000) })
+      if (token !== skillsToken.current) return
+      setSkills(
+        (result.data ?? []).map((skill) => ({
+          id: skill.id,
+          name: skill.name,
+          description: skill.description,
+        })),
+      )
+    } catch {
+      /* skill endpoint unavailable */
+    }
+  }, [client])
+
+  useEffect(() => {
+    if (health !== 'ok') return
+    void refreshSkills()
+    return () => {
+      skillsToken.current++
+    }
+  }, [health, refreshSkills])
 
   // ---- session cost ------------------------------------------------------------------------
   useEffect(() => {
@@ -650,10 +884,66 @@ export function useOpencode(
     if (!serverUrl) return
     let stopped = false
     let controller: AbortController | null = null
+    let modelsTimer: ReturnType<typeof setTimeout> | null = null
+    let agentsTimer: ReturnType<typeof setTimeout> | null = null
+    let commandsTimer: ReturnType<typeof setTimeout> | null = null
+    let skillsTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleModelsRefresh = () => {
+      if (modelsTimer) clearTimeout(modelsTimer)
+      modelsTimer = setTimeout(() => {
+        modelsTimer = null
+        void refreshModels()
+      }, 300)
+    }
+    const scheduleAgentsRefresh = () => {
+      if (agentsTimer) clearTimeout(agentsTimer)
+      agentsTimer = setTimeout(() => {
+        agentsTimer = null
+        void refreshAgents()
+      }, 300)
+    }
+    const scheduleCommandsRefresh = () => {
+      if (commandsTimer) clearTimeout(commandsTimer)
+      commandsTimer = setTimeout(() => {
+        commandsTimer = null
+        void refreshCommands()
+      }, 300)
+    }
+    const scheduleSkillsRefresh = () => {
+      if (skillsTimer) clearTimeout(skillsTimer)
+      skillsTimer = setTimeout(() => {
+        skillsTimer = null
+        void refreshSkills()
+      }, 300)
+    }
 
     const handleEvent = (event: V2Event) => {
       const data = ((event as { data?: unknown }).data ?? {}) as Record<string, any>
       switch (event.type) {
+        case 'server.connected': {
+          scheduleModelsRefresh()
+          scheduleAgentsRefresh()
+          scheduleCommandsRefresh()
+          scheduleSkillsRefresh()
+          break
+        }
+        case 'model.updated':
+        case 'provider.updated': {
+          scheduleModelsRefresh()
+          break
+        }
+        case 'agent.updated': {
+          scheduleAgentsRefresh()
+          break
+        }
+        case 'command.updated': {
+          scheduleCommandsRefresh()
+          break
+        }
+        case 'skill.updated': {
+          scheduleSkillsRefresh()
+          break
+        }
         case 'session.status': {
           const status = data.status?.type as SessionRunStatus | undefined
           if (data.sessionID && status) setStatuses((prev) => ({ ...prev, [data.sessionID]: status }))
@@ -667,7 +957,7 @@ export function useOpencode(
           break
         }
         case 'session.deleted': {
-          if (data.sessionID) void forgetSession(data.sessionID)
+          if (data.sessionID) void callBackground('session.forget', { sessionID: data.sessionID }).catch(() => {})
           void refreshSessions()
           break
         }
@@ -685,11 +975,11 @@ export function useOpencode(
           break
         }
         case 'session.execution.failed': {
+          const message = typeof data.error === 'string' ? data.error : (data.error?.message ?? 'session failed')
           if (!data.sessionID || data.sessionID === currentIdRef.current) {
-            setLastError(
-              typeof data.error === 'string' ? data.error : (data.error?.message ?? 'session failed'),
-            )
+            setLastError(message)
           }
+          if (String(message).includes('Model unavailable')) scheduleModelsRefresh()
           if (data.sessionID) {
             setStatuses((prev) => ({ ...prev, [data.sessionID]: 'idle' }))
             scheduleRefresh(data.sessionID)
@@ -779,31 +1069,45 @@ export function useOpencode(
     return () => {
       stopped = true
       controller?.abort()
+      if (modelsTimer) clearTimeout(modelsTimer)
+      if (agentsTimer) clearTimeout(agentsTimer)
+      if (commandsTimer) clearTimeout(commandsTimer)
+      if (skillsTimer) clearTimeout(skillsTimer)
       if (refreshTimer.current) {
         clearTimeout(refreshTimer.current)
         refreshTimer.current = null
       }
     }
-  }, [client, serverUrl, refreshSessions, scheduleRefresh])
+  }, [
+    client,
+    serverUrl,
+    refreshSessions,
+    scheduleRefresh,
+    refreshModels,
+    refreshAgents,
+    refreshCommands,
+    refreshSkills,
+  ])
 
   // ---- actions -----------------------------------------------------------------------------
   const newSession = useCallback(async (): Promise<SessionInfo | null> => {
     try {
-      const auto = await settings.opencodeAutoDiscover.getValue().catch(() => true)
-      const endpoint = await settings.opencodeEndpoint.getValue().catch(() => null)
-      let directory = auto && endpoint?.directory ? endpoint.directory : undefined
-      // Prefer the project of the session the user is currently viewing. The
-      // bridge owner may have been loaded from a different project.
+      // Use the project of the session this window is viewing, or the last
+      // session this window owned. Never use a directory reported by the
+      // shared bridge: the bridge owner may belong to a different project and
+      // would bleed its context into this window.
       const current = currentIdRef.current
-      if (current) {
+      const previous = current ?? (windowId != null ? await sessionForWindow(windowId) : undefined)
+      let directory: string | undefined
+      if (previous) {
         try {
-          const currentSession = await client.session.get(
-            { sessionID: current },
+          const previousSession = await client.session.get(
+            { sessionID: previous },
             { signal: AbortSignal.timeout(8000) },
           )
-          directory = currentSession.location?.directory ?? directory
+          directory = previousSession.location?.directory
         } catch {
-          /* fall back to the discovered directory */
+          /* fall back to the server's default location */
         }
       }
       // no explicit title: opencode auto-generates a meaningful one after the first message
@@ -812,7 +1116,12 @@ export function useOpencode(
         { signal: AbortSignal.timeout(20000) },
       )
       if (session) {
-        if (windowId != null) await bindSessionWindow(session.id, windowId)
+        const binding = await bindSessionToWindow(session.id)
+        if (binding !== 'ok') {
+          // An unbound session would let browser tools open a stray automation
+          // window instead of acting in this panel's window.
+          setLastError(bindErrorMessage(binding))
+        }
         await refreshSessions()
         setCurrentId(session.id)
       }
@@ -823,28 +1132,89 @@ export function useOpencode(
     }
   }, [client, refreshSessions, windowId])
 
-  // ---- agents (build / plan / …) -----------------------------------------------------------
-  useEffect(() => {
-    if (health !== 'ok') return
-    let cancelled = false
-    void (async () => {
-      try {
-        const result = await client.agent.list(undefined, { signal: AbortSignal.timeout(10000) })
-        const primary = (result.data ?? [])
-          .filter((entry) => entry.mode === 'primary' && !entry.hidden)
-          .map((entry) => ({ id: entry.id, name: entry.name, description: entry.description }))
-        if (!cancelled && primary.length > 0) setAgents(primary)
-      } catch {
-        /* agents endpoint unavailable */
+  const runCommand = useCallback(
+    async (
+      raw: string,
+      attachedFiles?: Array<{ mime: string; filename: string; dataUrl: string }>,
+    ): Promise<boolean> => {
+      const parsed = parseSlashCommand(raw)
+      if (!parsed || !commands.some((command) => command.name === parsed.name)) return false
+      let id = currentIdRef.current
+      if (!id) {
+        let creation = creatingSession.current
+        if (!creation) {
+          creation = newSession()
+          creatingSession.current = creation
+          void creation.finally(() => {
+            if (creatingSession.current === creation) creatingSession.current = null
+          })
+        }
+        const session = await creation
+        if (!session) return false
+        id = session.id
+        currentIdRef.current = id
       }
-    })()
-    void settings.lastAgent.getValue().then((name) => {
-      if (!cancelled && name) setAgentState(name)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [health, client])
+      const binding = await bindSessionToWindow(id)
+      if (binding !== 'ok') {
+        setLastError(bindErrorMessage(binding))
+        return false
+      }
+      const args = parsed.args
+      const files = (attachedFiles ?? []).map((file) => ({ uri: file.dataUrl, name: file.filename }))
+      const mentions = buildMentionAttachments(args, skills, mentionAgents)
+      const attachNote = pendingAttachNotice.current === id ? BROWSER_ATTACH_NOTE : null
+      if (attachNote) pendingAttachNotice.current = null
+      setLastError(null)
+      setStatuses((prev) => ({ ...prev, [id]: 'busy' }))
+      try {
+        if (attachNote) {
+          // Commands cannot carry a synthetic block of their own, so queue the
+          // notice without resuming; the command starts the run that reads it.
+          await client.session
+            .synthetic(
+              { sessionID: id, text: attachNote, description: 'browser attachment', resume: false },
+              { signal: AbortSignal.timeout(20000) },
+            )
+            .catch(() => {})
+        }
+        if (agent) {
+          await client.session.switchAgent({ sessionID: id, agent }, { signal: AbortSignal.timeout(15000) })
+        }
+        if (model) {
+          await client.session.switchModel(
+            {
+              sessionID: id,
+              model: {
+                providerID: model.providerID,
+                id: model.modelID,
+                ...(variant ? { variant } : {}),
+              },
+            },
+            { signal: AbortSignal.timeout(15000) },
+          )
+        }
+        await client.session.command(
+          {
+            sessionID: id,
+            name: parsed.name,
+            text: args,
+            ...(files.length > 0 ? { files } : {}),
+            ...(mentions.agents.length > 0 ? { agents: mentions.agents } : {}),
+            ...(mentions.skills.length > 0 ? { skills: mentions.skills } : {}),
+          },
+          { signal: AbortSignal.timeout(30000) },
+        )
+        return true
+      } catch (error) {
+        setLastError(errorMessage(error))
+        setStatuses((prev) => ({ ...prev, [id]: 'idle' }))
+        return false
+      } finally {
+        if (currentIdRef.current === id) void loadMessages(id, { tail: true })
+      }
+    },
+    [client, agent, model, variant, commands, skills, mentionAgents, newSession, loadMessages],
+  )
 
   const setAgent = useCallback((name: string) => {
     setAgentState(name)
@@ -867,15 +1237,17 @@ export function useOpencode(
     async (sessionId: string) => {
       try {
         await client.session.remove({ sessionID: sessionId }, { signal: AbortSignal.timeout(15000) })
-        await forgetSession(sessionId)
-        const result = await client.session.list({ limit: 100, order: 'desc' }, { signal: AbortSignal.timeout(15000) })
-        setSessions(result.data)
-        if (currentIdRef.current === sessionId) setCurrentId(result.data[0]?.id ?? null)
+        await callBackground('session.forget', { sessionID: sessionId }).catch(() => {})
+        if (currentIdRef.current === sessionId) {
+          currentIdRef.current = null
+          setCurrentId(null)
+        }
+        await refreshSessions()
       } catch (error) {
         setLastError(errorMessage(error))
       }
     },
-    [client],
+    [client, refreshSessions],
   )
 
   const send = useCallback(
@@ -899,15 +1271,18 @@ export function useOpencode(
         id = session.id
         currentIdRef.current = id
       }
-      if (windowId != null && (await sessionOwnedByOtherWindow(id, windowId))) {
-        setLastError('This session is active in another Chrome window. Use the session for this window instead.')
+      const binding = await bindSessionToWindow(id)
+      if (binding !== 'ok') {
+        setLastError(bindErrorMessage(binding))
         return false
       }
       const files = (opts?.files ?? []).map((file) => ({ uri: file.dataUrl, name: file.filename }))
+      const attachNote = pendingAttachNotice.current === id ? BROWSER_ATTACH_NOTE : null
+      if (attachNote) pendingAttachNotice.current = null
+      const system = [attachNote, opts?.system].filter(Boolean).join('\n\n')
       setLastError(null)
       setPendingSend({ text, files: (opts?.files ?? []).map((file) => file.filename) })
       setStatuses((prev) => ({ ...prev, [id]: 'busy' }))
-      if (windowId != null) await bindSessionWindow(id, windowId)
       let promptText = text
       let contextInboxID: string | null = null
       try {
@@ -927,22 +1302,34 @@ export function useOpencode(
             { signal: AbortSignal.timeout(15000) },
           )
         }
-        if (opts?.system) {
+        if (system) {
           try {
             // resume:false queues the context without starting a run of its
             // own. The prompt below starts one run that delivers the context
             // first, then the user's message.
             const context = await client.session.synthetic(
-              { sessionID: id, text: opts.system, description: 'browser page context', resume: false },
+              {
+                sessionID: id,
+                text: system,
+                description: attachNote ? 'browser attachment' : 'browser page context',
+                resume: false,
+              },
               { signal: AbortSignal.timeout(20000) },
             )
             contextInboxID = context.id
           } catch {
-            promptText = `<browser-context>\n${opts.system}\n</browser-context>\n\n${text}`
+            promptText = `<browser-context>\n${system}\n</browser-context>\n\n${text}`
           }
         }
+        const mentions = buildMentionAttachments(text, skills, mentionAgents, promptText.length - text.length)
         await client.session.prompt(
-          { sessionID: id, text: promptText, ...(files.length > 0 ? { files } : {}) },
+          {
+            sessionID: id,
+            text: promptText,
+            ...(files.length > 0 ? { files } : {}),
+            ...(mentions.agents.length > 0 ? { agents: mentions.agents } : {}),
+            ...(mentions.skills.length > 0 ? { skills: mentions.skills } : {}),
+          },
           { signal: AbortSignal.timeout(120000) },
         )
         return true
@@ -960,7 +1347,7 @@ export function useOpencode(
         if (currentIdRef.current === id) void loadMessages(id, { tail: true })
       }
     },
-    [client, model, agent, variant, loadMessages, newSession, windowId],
+    [client, model, agent, variant, loadMessages, newSession, windowId, skills, mentionAgents],
   )
 
   const abort = useCallback(async () => {
@@ -1066,14 +1453,78 @@ export function useOpencode(
     [model],
   )
 
+  /**
+   * Switch this panel to a session. Sessions owned by another live Chrome
+   * window are refused, except run sessions that belong to an automation
+   * window, which stay readable here.
+   */
+  const selectSession = useCallback(
+    async (sessionId: string) => {
+      if (!sessionId) return
+      if (windowId != null) {
+        const taken = await sessionsBoundToOtherWindows(windowId)
+        if (taken.has(sessionId)) {
+          const owner = await windowForSession(sessionId)
+          if (owner != null && !(await isAutomationWindowId(owner))) {
+            setLastError(OTHER_WINDOW_ERROR)
+            return
+          }
+        }
+      }
+      setLastError(null)
+      // An unowned session came from outside this browser (the desktop app or
+      // the CLI). The agent must learn it can now drive this window, so queue
+      // the notice for the next message sent from this panel.
+      if ((await windowForSession(sessionId).catch(() => undefined)) == null) {
+        pendingAttachNotice.current = sessionId
+      }
+      // A session that started in the desktop app or the CLI already has a
+      // model, agent, and reasoning variant. Adopt them so continuing it here
+      // does not silently switch the conversation to this panel's defaults.
+      try {
+        const info = await client.session.get({ sessionID: sessionId }, { signal: AbortSignal.timeout(8000) })
+        const option = info.model
+          ? modelsRef.current.find(
+              (item) => item.providerID === info.model?.providerID && item.modelID === info.model?.id,
+            )
+          : undefined
+        if (option) {
+          const sessionVariant = info.model?.variant
+          if (sessionVariant && sessionVariant !== 'default' && option.variants.includes(sessionVariant)) {
+            const key = `${option.providerID}/${option.modelID}`
+            const map = await settings.variantByModel.getValue().catch(() => ({}))
+            await settings.variantByModel.setValue({ ...map, [key]: sessionVariant }).catch(() => {})
+            setVariantState(sessionVariant)
+          }
+          setModel({ providerID: option.providerID, modelID: option.modelID })
+          void settings.lastModel.setValue({ providerID: option.providerID, modelID: option.modelID })
+        }
+        if (info.agent && agentsRef.current.some((entry) => entry.id === info.agent)) {
+          setAgentState(info.agent)
+          void settings.lastAgent.setValue(info.agent)
+        }
+      } catch {
+        /* keep this panel's current selection */
+      }
+      setCurrentId(sessionId)
+    },
+    [client, windowId],
+  )
+
   const clearError = useCallback(() => setLastError(null), [])
+
+  const visibleSessions = useMemo(
+    () => sessions.filter((session) => !otherWindowSessions.has(session.id) || session.id === currentId),
+    [sessions, otherWindowSessions, currentId],
+  )
 
   return {
     health,
-    sessions,
+    sessions: visibleSessions,
     sessionsLoaded,
     currentId,
     setCurrentId,
+    selectSession,
     messages,
     parts,
     statuses,
@@ -1082,8 +1533,11 @@ export function useOpencode(
     sessionCost,
     contextUsage,
     models,
+    refreshModels,
     commands,
+    skills,
     agents,
+    mentionAgents,
     agent,
     setAgent,
     variant,

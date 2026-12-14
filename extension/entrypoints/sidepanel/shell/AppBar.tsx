@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { IconButton } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 export function AppBar({
   title,
@@ -31,7 +32,7 @@ export function AppBar({
           <span className="app-bar-title-text">{title}</span>
           {subtitle ? <span className="app-bar-subtitle">{subtitle}</span> : null}
         </span>
-        {onTitleClick ? <span className="msym sm app-bar-caret" aria-hidden="true">expand_more</span> : null}
+        {onTitleClick ? <Icon name="expand_more" className="sm app-bar-caret" /> : null}
       </button>
       <div className="app-bar-actions">{actions}</div>
     </header>

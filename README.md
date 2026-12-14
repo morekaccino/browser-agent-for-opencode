@@ -18,7 +18,7 @@ This is an independent community project. It is **not affiliated with, endorsed 
 | `browser_scroll` | Scroll the page or bring an element into view |
 | `browser_wait_for` | Wait for text, a selector, or a ref to appear |
 | `browser_navigate` | Open a URL, or go back / forward / reload |
-| `browser_tabs` | List, create, close, activate, or group tabs |
+| `browser_tabs` | List, create, close, or activate tabs |
 | `browser_upload` | Attach local files to a file input |
 | `browser_downloads` | List recent downloads and their local paths |
 | `browser_console` | Read console output, clear it, or evaluate JavaScript through Chrome's debugger API |
@@ -26,9 +26,9 @@ This is an independent community project. It is **not affiliated with, endorsed 
 
 Every browser tool works from any opencode session — panel, TUI, or `opencode run` — because the tools live in the opencode plugin, not in the extension. Multiple opencode processes are fine: the first binds the bridge port, later ones join through it.
 
-Each side panel is bound to its Chrome window. Browser tools for that session stay in that window: tab lists, snapshots, screenshots, new tabs, tab groups, and the working-tab halo are all window-scoped. A second side panel gets its own session and its own window context. Sessions with no side panel (scheduled workflows, desktop-app sessions) get a dedicated automation window instead of acting on the window you are using. If a session is already owned by another live Chrome window, the panel will not send into it — use a different session for that window (or close the window that owns it).
+Each side panel is bound to its Chrome window. Browser tools for that session stay in that window: tab lists, snapshots, screenshots, new tabs, and the working-tab halo are all window-scoped. "Follow the agent" is per window too, so it never moves another window's view. A second side panel gets its own session and its own window context. Sessions with no side panel (scheduled workflows, desktop-app sessions) get a dedicated automation window instead of acting on the window you are using. An idle session can move between windows; only a session that is actually running stays with the window that owns it, so the panel refuses to send into a run that is active in another window — wait for that run to finish or use a different session.
 
-Routine browsing stays quiet: the working-tab halo is an overlay, the extension does not group your current tab just to highlight it, viewport screenshots use Chrome's normal capture API, and normal input is debugger-free. The yellow debugging bar appears only for explicit DevTools-level actions (JavaScript execution, uploads, full-page screenshots, iframe scans, coordinate input, `real:true` input, or the Debugger console engine).
+Routine browsing stays quiet: the working-tab halo is an overlay, the extension does not move your tabs into groups just to highlight them, viewport screenshots use Chrome's normal capture API, and normal input is debugger-free. The yellow debugging bar appears only for explicit DevTools-level actions (JavaScript execution, uploads, full-page screenshots, iframe scans, coordinate input, `real:true` input, or the Debugger console engine).
 
 ## Requirements
 
@@ -107,7 +107,6 @@ The extension asks for:
 - `debugger` — console exec, screenshots, iframe input, file uploads.
 - `sidePanel` — the main UI.
 - `alarms` — workflow schedules and bridge retries.
-- `tabGroups` — group agent-opened tabs.
 - `downloads` — list recent downloads when asked.
 - `notifications` — workflow completion/failure notices.
 - `<all_urls>` — the user can ask the agent to work on any site.

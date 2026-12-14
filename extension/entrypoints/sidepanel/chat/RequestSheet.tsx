@@ -1,6 +1,7 @@
 import type { PendingForm, PendingPermission } from '../useOpencode'
 import { FormBar } from '../components/FormCard'
 import { Badge, Button, Chip, Sheet } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 export function RequestDock({
   permissions,
@@ -16,7 +17,7 @@ export function RequestDock({
   return (
     <button type="button" className="request-dock" onClick={onClick}>
       <span className="request-dock-icon">
-        <span className="msym sm" aria-hidden="true">pan_tool</span>
+        <Icon name="pan_tool" className="sm" />
       </span>
       <span className="request-dock-text">
         <strong>{count} request{count === 1 ? '' : 's'} need your input</strong>
@@ -26,7 +27,7 @@ export function RequestDock({
           {forms.length > 0 ? `${forms.length} question${forms.length === 1 ? '' : 's'}` : ''}
         </small>
       </span>
-      <span className="msym sm" aria-hidden="true">expand_less</span>
+      <Icon name="expand_less" className="sm" />
     </button>
   )
 }

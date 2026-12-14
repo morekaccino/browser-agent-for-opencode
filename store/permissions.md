@@ -12,7 +12,7 @@ Use these texts in the Chrome Web Store **Privacy practices → Permissions** fi
 
 ## `tabs`
 
-> Lists open tabs and their titles/URLs for the agent's context, and lets the agent create, activate, close, and group tabs when the user asks it to work on a tab. The extension does not read browsing history.
+> Lists open tabs and their titles/URLs for the agent's context, and lets the agent create, activate, and close tabs when the user asks it to work on a tab. The extension does not read browsing history.
 
 ## `scripting`
 
@@ -29,10 +29,6 @@ Use these texts in the Chrome Web Store **Privacy practices → Permissions** fi
 ## `alarms`
 
 > Fires scheduled workflows and retries the local bridge connection after Chrome's service worker has been suspended.
-
-## `tabGroups`
-
-> Groups tabs opened by the agent so the user can see and close them together, and updates the group title/color while the agent works.
 
 ## `downloads`
 

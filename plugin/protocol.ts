@@ -37,7 +37,6 @@ export interface OpencodeEndpoint {
   username: string
   password: string
   version?: string
-  directory?: string
 }
 
 export interface WelcomeMessage {

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { sessionOwnedByOtherWindow } from '../../lib/routing'
 import { PRIVACY_VERSION, settings } from '../../lib/settings'
-import { callBackground, getWindowId } from './rpc'
+import { callBackground, refreshWindowId } from './rpc'
 import { useActiveTab, useBridgeStatus } from './hooks'
-import { useOpencode } from './useOpencode'
+import { parseSlashCommand, useOpencode } from './useOpencode'
 import { useWorkflows } from './useWorkflows'
 import { useLayoutMode } from './design/useLayoutMode'
 import { Snackbar, TooltipProvider } from './design/primitives'
@@ -35,13 +35,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 export default function App() {
   const { mode } = useLayoutMode()
   const bridge = useBridgeStatus()
-  const tab = useActiveTab()
   const workflows = useWorkflows()
 
   const [serverUrl, setServerUrl] = useState('')
   const [auth, setAuth] = useState<{ username: string; password: string } | null>(null)
   const [includeContext, setIncludeContext] = useState(true)
-  const [followAgent, setFollowAgent] = useState(false)
+  const [followByWindow, setFollowByWindow] = useState<Record<string, boolean>>({})
   const [consentVersion, setConsentVersion] = useState<number | null>(null)
   const [onboardingComplete, setOnboardingComplete] = useState<boolean | null>(null)
   const [destination, setDestination] = useState<Destination>('chat')
@@ -57,7 +56,7 @@ export default function App() {
         settings.opencodeUsername.getValue(),
         settings.opencodePassword.getValue(),
         settings.includePageContext.getValue(),
-        settings.followAgent.getValue(),
+        settings.followAgentByWindow.getValue(),
         settings.privacyConsentVersion.getValue(),
         settings.onboardingComplete.getValue(),
       ])
@@ -65,7 +64,7 @@ export default function App() {
       setServerUrl(url)
       setAuth({ username, password })
       setIncludeContext(includePage)
-      setFollowAgent(follow)
+      setFollowByWindow(follow)
       setConsentVersion(consent)
       setOnboardingComplete(complete)
     })()
@@ -80,7 +79,7 @@ export default function App() {
       setAuth((previous) => ({ username: previous?.username ?? '', password: value ?? '' }))
     })
     const unwatchContext = settings.includePageContext.watch((value) => setIncludeContext(value ?? true))
-    const unwatchFollow = settings.followAgent.watch((value) => setFollowAgent(value ?? false))
+    const unwatchFollow = settings.followAgentByWindow.watch((value) => setFollowByWindow(value ?? {}))
     const unwatchConsent = settings.privacyConsentVersion.watch((value) => setConsentVersion(value ?? 0))
     const unwatchOnboarding = settings.onboardingComplete.watch((value) => setOnboardingComplete(value ?? false))
 
@@ -98,16 +97,29 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false
-    void getWindowId().then((id) => {
-      if (!cancelled) setCurrentWindowId(id)
-    })
+    const sync = () => {
+      void refreshWindowId().then((id) => {
+        if (!cancelled && id != null) setCurrentWindowId(id)
+      })
+    }
+    sync()
+    const onFocus = () => sync()
+    const onVisibility = () => {
+      if (!document.hidden) sync()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       cancelled = true
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
 
-  const windowId = currentWindowId ?? tab.windowId ?? null
+  const windowId = currentWindowId
+  const tab = useActiveTab(windowId)
   const opencode = useOpencode(serverUrl, auth, windowId)
+  const followAgent = windowId != null && followByWindow[String(windowId)] === true
 
   useEffect(() => {
     if (!contextError) return
@@ -130,8 +142,16 @@ export default function App() {
   }
 
   const setFollow = (value: boolean) => {
-    setFollowAgent(value)
-    void settings.followAgent.setValue(value)
+    const id = windowId
+    if (id == null) {
+      setContextError('This panel has not found its Chrome window yet. Click inside the panel and try again.')
+      return
+    }
+    setFollowByWindow((previous) => ({ ...previous, [String(id)]: value }))
+    void (async () => {
+      const map = await settings.followAgentByWindow.getValue().catch(() => ({}))
+      await settings.followAgentByWindow.setValue({ ...map, [String(id)]: value }).catch(() => {})
+    })()
   }
 
   const setPageContext = (value: boolean) => {
@@ -141,12 +161,20 @@ export default function App() {
 
   const send = async (text: string, files: AttachedFile[] = []): Promise<boolean> => {
     setContextError(null)
-    if (opencode.currentId && windowId != null && (await sessionOwnedByOtherWindow(opencode.currentId, windowId))) {
-      setContextError('This session is active in another Chrome window. Use the session for this window instead.')
+    const targetWindowId = windowId ?? (await refreshWindowId())
+    if (targetWindowId == null) {
+      setContextError('This panel has not found its Chrome window yet. Click inside the panel and try again.')
       return false
     }
-    if (text.startsWith('/') && files.length === 0) {
-      return opencode.runCommand(text)
+    if (targetWindowId !== windowId) setCurrentWindowId(targetWindowId)
+    // Checked here too so a blocked send does not snapshot or switch tabs first.
+    if (opencode.currentId && (await sessionOwnedByOtherWindow(opencode.currentId, targetWindowId))) {
+      setContextError('This session belongs to another Chrome window. Start a session for this window.')
+      return false
+    }
+    const slash = parseSlashCommand(text)
+    if (slash && opencode.commands.some((command) => command.name === slash.name)) {
+      return opencode.runCommand(text, files)
     }
 
     let system: string | undefined
@@ -205,7 +233,7 @@ export default function App() {
       }
       if (pageBlock || tabsBlock) {
         system = [
-          "You are running inside the user's Chrome browser through the opencode browser extension — you can freely interact with their browser on their behalf. The browser_* tools let you navigate, click, type, scroll, read and search the console, execute JavaScript, take screenshots, open/close/group tabs, upload local files to file inputs, and list downloads (whose files you can then read from disk). Act directly when asked; when the user wants only a plan — or you are in plan mode — research first and propose steps instead of making changes.",
+          "You are running inside the user's Chrome browser through the opencode browser extension — you can freely interact with their browser on their behalf. The browser_* tools let you navigate, click, type, scroll, read and search the console, execute JavaScript, take screenshots, open/close tabs, upload local files to file inputs, and list downloads (whose files you can then read from disk). Act directly when asked; when the user wants only a plan — or you are in plan mode — research first and propose steps instead of making changes.",
           pageBlock &&
             `Here is a fresh snapshot of their active tab (element refs may go stale after navigation — take a new browser_snapshot when acting):\n\n${pageBlock}`,
           tabsBlock &&
@@ -293,7 +321,7 @@ export default function App() {
               onRun={workflows.runNow}
               onStop={workflows.stop}
               onOpenSession={(sessionId) => {
-                opencode.setCurrentId(sessionId)
+                void opencode.selectSession(sessionId)
                 setDestination('chat')
               }}
             />

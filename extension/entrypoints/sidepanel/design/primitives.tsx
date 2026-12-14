@@ -10,6 +10,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react'
+import { Icon } from './Icon'
 
 /* -------------------------------------------------------------------------- */
 /* Button                                                                     */
@@ -35,9 +36,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       className={`ui-button ui-button-${variant} ui-button-${size} ${className}`.trim()}
       {...props}
     >
-      {icon ? <span className="msym sm" aria-hidden="true">{icon}</span> : null}
+      {icon ? <Icon name={icon} className="sm" /> : null}
       {children ? <span className="ui-button-label">{children}</span> : null}
-      {iconRight ? <span className="msym sm" aria-hidden="true">{iconRight}</span> : null}
+      {iconRight ? <Icon name={iconRight} className="sm" /> : null}
     </button>
   )
 })
@@ -64,9 +65,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       aria-pressed={selected}
       {...props}
     >
-      <span className={`msym${filledIcon || selected ? ' filled' : ''}`} aria-hidden="true">
-        {icon}
-      </span>
+      <Icon name={icon} className={filledIcon || selected ? 'is-filled' : undefined} />
     </button>
   )
 })
@@ -100,7 +99,7 @@ export function Chip({
 }: ChipProps) {
   const content = (
     <>
-      {icon ? <span className={`msym sm${selected ? ' filled' : ''}`} aria-hidden="true">{icon}</span> : null}
+      {icon ? <Icon name={icon} className={selected ? 'sm is-filled' : 'sm'} /> : null}
       <span className="ui-chip-label">{label}</span>
       {trailingIcon ? (
         onTrailingClick ? (
@@ -120,10 +119,10 @@ export function Chip({
               onTrailingClick()
             }}
           >
-            <span className="msym sm" aria-hidden="true">{trailingIcon}</span>
+            <Icon name={trailingIcon} className="sm" />
           </span>
         ) : (
-          <span className="msym sm ui-chip-trailing" aria-hidden="true">{trailingIcon}</span>
+          <Icon name={trailingIcon} className="sm ui-chip-trailing" />
         )
       ) : null}
     </>
@@ -215,7 +214,7 @@ export function Badge({
 }) {
   return (
     <span className={`ui-badge ui-badge-${tone} ${className}`.trim()}>
-      {icon ? <span className="msym sm" aria-hidden="true">{icon}</span> : null}
+      {icon ? <Icon name={icon} className="sm" /> : null}
       {children}
     </span>
   )
@@ -308,7 +307,7 @@ export function SegmentedControl<T extends string>({
           aria-pressed={option.value === value}
           onClick={() => onChange(option.value)}
         >
-          {option.icon ? <span className="msym sm" aria-hidden="true">{option.icon}</span> : null}
+          {option.icon ? <Icon name={option.icon} className="sm" /> : null}
           {option.label}
         </button>
       ))}
@@ -383,7 +382,7 @@ export function SearchField({
 }) {
   return (
     <div className="ui-search">
-      <span className="msym sm" aria-hidden="true">search</span>
+      <Icon name="search" className="sm" />
       <input
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -392,7 +391,7 @@ export function SearchField({
       />
       {value ? (
         <button type="button" aria-label="Clear search" onClick={() => onChange('')}>
-          <span className="msym sm" aria-hidden="true">close</span>
+          <Icon name="close" className="sm" />
         </button>
       ) : null}
     </div>
@@ -451,7 +450,7 @@ export function Sheet({
               </div>
               <Dialog.Close asChild>
                 <button type="button" className="ui-icon-button ui-icon-button-standard ui-icon-button-sm" aria-label="Close">
-                  <span className="msym" aria-hidden="true">close</span>
+                  <Icon name="close" />
                 </button>
               </Dialog.Close>
             </div>
@@ -504,9 +503,9 @@ export function Menu({
                 disabled={item.disabled}
                 onSelect={() => item.onSelect?.()}
               >
-                {item.icon ? <span className="msym sm" aria-hidden="true">{item.icon}</span> : null}
+                {item.icon ? <Icon name={item.icon} className="sm" /> : null}
                 <span className="ui-menu-label">{item.label}</span>
-                {item.checked ? <span className="msym sm" aria-hidden="true">check</span> : null}
+                {item.checked ? <Icon name="check" className="sm" /> : null}
               </DropdownMenu.Item>
             ),
           )}
@@ -575,7 +574,7 @@ export function Snackbar({
       ) : null}
       {onClose ? (
         <button type="button" className="ui-snackbar-close" aria-label="Dismiss" onClick={onClose}>
-          <span className="msym sm" aria-hidden="true">close</span>
+          <Icon name="close" className="sm" />
         </button>
       ) : null}
     </div>
@@ -598,7 +597,7 @@ export function EmptyState({
   return (
     <div className="ui-empty">
       <span className="ui-empty-icon">
-        <span className="msym lg" aria-hidden="true">{icon}</span>
+        <Icon name={icon} className="lg" />
       </span>
       <h2>{title}</h2>
       {description ? <p>{description}</p> : null}

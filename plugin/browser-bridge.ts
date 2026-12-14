@@ -10,18 +10,30 @@
  * forwards session.idle events so the extension can clear the page halo.
  */
 import { randomUUID } from "node:crypto"
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
 const BASE_PORT = 8767
 const DEFAULT_TIMEOUT = 120_000
+const LOG_MAX_BYTES = 1_000_000
 
 interface PendingEntry {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
   cleanup?: () => void
+  /** Socket the request was sent over, so a close can fail its requests. */
+  socket?: any
 }
 
 interface ProxyEntry {
@@ -36,6 +48,7 @@ const state = {
   extensions: new Set<any>(),
   producerSocket: null as any,
   producerConnecting: false,
+  producerReconnectTimer: null as ReturnType<typeof setTimeout> | null,
   producers: new Set<any>(),
   pending: new Map<string, PendingEntry>(),
   proxy: new Map<string, ProxyEntry>(),
@@ -45,6 +58,7 @@ const state = {
   /** Extension IDs allowed to auto-pair without a token. First pair is remembered. */
   allowedExtensionIds: new Set<string>(),
   activeSessions: new Set<string>(),
+  disposed: false,
 }
 
 function configDir(): string {
@@ -57,6 +71,28 @@ function stateDir(): string {
   return process.env.XDG_STATE_HOME
     ? join(process.env.XDG_STATE_HOME, "opencode")
     : join(homedir(), ".local", "state", "opencode")
+}
+
+const LOG_PATH = join(stateDir(), "browser-bridge.log")
+
+/** Append to a rotating log so bridge failures survive opencode's own log buffer. */
+function bridgeLog(message: string): void {
+  const line = `${new Date().toISOString()} ${message}\n`
+  try {
+    mkdirSync(stateDir(), { recursive: true })
+    try {
+      if (statSync(LOG_PATH).size >= LOG_MAX_BYTES) {
+        rmSync(`${LOG_PATH}.1`, { force: true })
+        renameSync(LOG_PATH, `${LOG_PATH}.1`)
+      }
+    } catch {
+      /* first write or rotation failed */
+    }
+    appendFileSync(LOG_PATH, line)
+  } catch {
+    /* logging must never break the bridge */
+  }
+  console.error(message)
 }
 
 const CONFIG_PATH = join(configDir(), "browser-bridge.json")
@@ -89,21 +125,25 @@ function loadConfig(): { token: string; port?: number; requireToken: boolean } {
 
 function saveConfig(token: string, port: number | undefined): void {
   try {
-    mkdirSync(configDir(), { recursive: true })
-    writeFileSync(
-      CONFIG_PATH,
-      JSON.stringify(
-        {
-          token,
-          port: port ?? null,
-          requireToken: state.requireToken,
-          allowedExtensionIds: Array.from(state.allowedExtensionIds),
-        },
-        null,
-        2,
-      ),
-      { mode: 0o600 },
+    const payload = JSON.stringify(
+      {
+        token,
+        port: port ?? null,
+        requireToken: state.requireToken,
+        allowedExtensionIds: Array.from(state.allowedExtensionIds),
+      },
+      null,
+      2,
     )
+    // The config file is watched. Do not rewrite identical content, or the
+    // plugin reloads itself in a loop.
+    try {
+      if (readFileSync(CONFIG_PATH, "utf8") === payload) return
+    } catch {
+      /* missing file */
+    }
+    mkdirSync(configDir(), { recursive: true })
+    writeFileSync(CONFIG_PATH, payload, { mode: 0o600 })
     if (process.platform !== "win32") chmodSync(CONFIG_PATH, 0o600)
   } catch {
     /* best effort */
@@ -111,17 +151,18 @@ function saveConfig(token: string, port: number | undefined): void {
 }
 
 /** The extension uses this to auto-configure its opencode server URL/auth. */
-function readServiceInfo(ctx: any): Record<string, unknown> | null {
+function readServiceInfo(): Record<string, unknown> | null {
   try {
     const info = JSON.parse(readFileSync(join(stateDir(), "service.json"), "utf8"))
     if (typeof info?.url !== "string" || info.pid !== process.pid) return null
     const password = typeof info.password === "string" ? info.password : ""
+    // Deliberately no project directory: this endpoint is shared by every
+    // opencode location, so the owner's project would bleed into other windows.
     return {
       url: info.url,
       username: password ? "opencode" : "",
       password,
       version: typeof info.version === "string" ? info.version : undefined,
-      directory: ctx?.location?.directory,
     }
   } catch {
     return null
@@ -180,7 +221,7 @@ function sendOverSocket(
       cleanup()
       reject(new Error(`browser bridge timed out after ${timeoutMs}ms (method: ${method})`))
     }, timeoutMs)
-    state.pending.set(id, { resolve, reject, timer, cleanup })
+    state.pending.set(id, { resolve, reject, timer, cleanup, socket })
     signal?.addEventListener("abort", onAbort, { once: true })
     try {
       socket.send(JSON.stringify({ type: "request", id, method, params }))
@@ -209,6 +250,31 @@ function settle(id: string, okFlag: boolean, result: unknown, error: string | un
     clearTimeout(proxied.timer)
     try {
       proxied.producer.send(JSON.stringify({ type: "response", id: proxied.originalId, ok: okFlag, result, error }))
+    } catch {
+      /* producer gone */
+    }
+  }
+}
+
+/** Fail requests that were waiting on a socket that just closed. */
+function rejectPendingForSocket(socket: any, reason: string): void {
+  for (const [id, entry] of state.pending) {
+    if (entry.socket !== socket) continue
+    state.pending.delete(id)
+    clearTimeout(entry.timer)
+    entry.cleanup?.()
+    entry.reject(new Error(reason))
+  }
+}
+
+/** Answer producer-relayed requests that can no longer be completed. */
+function failProxies(reason: string, producer?: any): void {
+  for (const [id, entry] of state.proxy) {
+    if (producer && entry.producer !== producer) continue
+    state.proxy.delete(id)
+    clearTimeout(entry.timer)
+    try {
+      entry.producer.send(JSON.stringify({ type: "response", id: entry.originalId, ok: false, error: reason }))
     } catch {
       /* producer gone */
     }
@@ -255,7 +321,7 @@ function handleExtensionRequestForwarding(socket: any, raw: string): void {
 
 function startServer(token: string, port: number = BASE_PORT, infoFn?: () => Record<string, unknown> | null): any {
   if (typeof Bun === "undefined") {
-    console.error("[browser-bridge] Bun.serve is unavailable — the browser bridge needs the opencode CLI (Bun) runtime")
+    bridgeLog("[browser-bridge] Bun.serve is unavailable — the browser bridge needs the opencode CLI (Bun) runtime")
     return null
   }
   // Exactly one bridge owner exists per machine, always on the configured port.
@@ -308,14 +374,14 @@ function startServer(token: string, port: number = BASE_PORT, infoFn?: () => Rec
                 !!extensionId &&
                 idAllowed
               const valid = tokenMatches || autoPair
-              console.error(
+              bridgeLog(
                 `[browser-bridge] hello role=${role} id=${extensionId || "-"} ` +
                   `token=${tokenMatches ? "ok" : autoPair ? "auto-pair" : "MISMATCH"}`,
               )
               if (!valid) {
                 const message =
                   role === "extension" && extensionId && !idAllowed
-                    ? "This extension is not paired with the local bridge. Remove its ID from allowedExtensionIds in browser-bridge.json, restart opencode, and reconnect."
+                    ? "This extension is not paired with the local bridge. Add its ID to allowedExtensionIds in browser-bridge.json, restart opencode, and reconnect."
                     : "invalid bridge token"
                 ws.send(JSON.stringify({ type: "error", message }))
                 ws.close()
@@ -340,7 +406,7 @@ function startServer(token: string, port: number = BASE_PORT, infoFn?: () => Rec
               if (ws.data.role === "extension") {
                 state.extensions.add(ws)
                 state.extension = ws
-                console.error(`[browser-bridge] extension connected (${state.extensions.size} active)`)
+                bridgeLog(`[browser-bridge] extension connected (${state.extensions.size} active)`)
               } else {
                 state.producers.add(ws)
               }
@@ -362,26 +428,40 @@ function startServer(token: string, port: number = BASE_PORT, infoFn?: () => Rec
           }
         },
         close(ws: any) {
-          if (state.extensions.delete(ws) && ws === state.extension) {
+          const wasExtension = state.extensions.delete(ws)
+          if (wasExtension && ws === state.extension) {
             const survivors = [...state.extensions]
             state.extension = survivors.length > 0 ? survivors[survivors.length - 1] : null
-            console.error(
+            bridgeLog(
               state.extension
                 ? `[browser-bridge] extension disconnected, switched to another (${state.extensions.size} left)`
                 : "[browser-bridge] extension disconnected",
             )
           }
-          state.producers.delete(ws)
+          const wasProducer = state.producers.delete(ws)
+          rejectPendingForSocket(
+            ws,
+            wasExtension
+              ? "Browser extension disconnected before answering"
+              : "Browser bridge connection closed before answering",
+          )
+          if (wasExtension) failProxies("Browser extension disconnected before answering")
+          else if (wasProducer) failProxies("Producer disconnected before the extension answered", ws)
         },
       },
     })
     state.server = server
     state.boundPort = port
-    saveConfig(token, port)
     return server
-  } catch {
-    /* configured port busy — another instance owns the bridge; this one relays instead */
-    return null
+  } catch (error) {
+    const code = (error as { code?: unknown })?.code
+    const message = error instanceof Error ? error.message : String(error)
+    if (code === "EADDRINUSE" || /EADDRINUSE|address already in use|only one usage of each socket address/i.test(message)) {
+      /* Another instance owns the bridge; this one relays instead. */
+      return null
+    }
+    bridgeLog(`[browser-bridge] failed to start on 127.0.0.1:${port}: ${message}`)
+    throw error
   }
 }
 
@@ -391,11 +471,17 @@ function connectAsProducer(
   onOpen?: (socket: any) => void,
   infoFn?: () => Record<string, unknown> | null,
 ): void {
-  if (state.producerSocket || state.producerConnecting) return
+  if (state.disposed || state.producerSocket || state.producerConnecting) return
   state.producerConnecting = true
   const attempt = (targetPort: number) => {
     const ws = new WebSocket(`ws://127.0.0.1:${targetPort}`)
     ws.onopen = () => {
+      if (state.disposed) {
+        try {
+          ws.close()
+        } catch {}
+        return
+      }
       try {
         ws.send(JSON.stringify({ type: "hello", role: "producer", token, version: "2.0.0" }))
       } catch {}
@@ -408,6 +494,12 @@ function connectAsProducer(
         return
       }
       if (msg?.type === "welcome") {
+        if (state.disposed) {
+          try {
+            ws.close()
+          } catch {}
+          return
+        }
         state.producerSocket = ws
         state.producerConnecting = false
         onOpen?.(ws)
@@ -420,11 +512,14 @@ function connectAsProducer(
     ws.onclose = () => {
       if (state.producerSocket === ws) state.producerSocket = null
       state.producerConnecting = false
-      setTimeout(() => {
+      if (state.disposed || state.producerReconnectTimer) return
+      state.producerReconnectTimer = setTimeout(() => {
+        state.producerReconnectTimer = null
+        if (state.disposed) return
         // The owner may have died — try to become the owner ourselves before
         // settling back into producer mode.
         if (!state.server && !state.extension && startServer(token, port, infoFn)) {
-          console.error(`[browser-bridge] took over as bridge owner on ${port}`)
+          bridgeLog(`[browser-bridge] took over as bridge owner on ${port}`)
           return
         }
         connectAsProducer(token, port, onOpen, infoFn)
@@ -435,12 +530,11 @@ function connectAsProducer(
   attempt(port)
 }
 
-function cleanupBridge(server: any, producer: any): void {
-  if (server && state.server === server) {
-    try {
-      server.stop(true)
-    } catch {}
-    state.server = null
+function cleanupBridge(producer: any): void {
+  state.disposed = true
+  if (state.producerReconnectTimer) {
+    clearTimeout(state.producerReconnectTimer)
+    state.producerReconnectTimer = null
   }
   if (producer && state.producerSocket === producer) {
     try {
@@ -448,14 +542,17 @@ function cleanupBridge(server: any, producer: any): void {
     } catch {}
     state.producerSocket = null
   }
+  // Do not stop the bridge server. Plugin reloads happen on every config
+  // write; keeping the owner alive preserves the extension socket and lets
+  // the next plugin instance join as a producer instead of dropping the
+  // connection for several seconds.
   for (const [, entry] of state.pending) {
     clearTimeout(entry.timer)
     entry.cleanup?.()
     entry.reject(new Error("opencode plugin unloaded"))
   }
   state.pending.clear()
-  for (const [, entry] of state.proxy) clearTimeout(entry.timer)
-  state.proxy.clear()
+  failProxies("opencode plugin unloaded")
 }
 
 /* -------------------------------------------------------------------------- */
@@ -503,14 +600,12 @@ function makeTools(ctx: any) {
     {
       name: "browser_tabs",
       description:
-        "List, open, close, activate or group browser tabs. Use this to see what is open, then pass tab_id to other browser_* tools to target a specific tab. " +
-        "Tabs you open are automatically placed in a tab group; to name that group, call this with action=group, the tab_id you opened, and a short, task-meaningful title " +
-        "(e.g. 'flight prices · Toronto→Paris', 'laptop specs') so the user can tell at a glance which tabs belong to which task.",
+        "List, open, close, or activate browser tabs. Use this to see what is open, then pass tab_id to other browser_* tools to target a specific tab. " +
+        "Only tabs in this session's Chrome window are listed; other windows are separate contexts and are never touched.",
       input: obj(
         {
-          action: pick(["list", "new", "close", "activate", "group"], "Operation to perform."),
+          action: pick(["list", "new", "close", "activate"], "Operation to perform."),
           url: str("URL for action=new."),
-          title: str("Short, meaningful group name for action=group (e.g. the task, not the site name)."),
           active: bool("For action=new: open the tab in the foreground (default true). Use false for unattended work."),
           tab_id: tabArg,
         },
@@ -573,12 +668,15 @@ function makeTools(ctx: any) {
     {
       name: "browser_type",
       description:
-        "Type text into an input, textarea or contenteditable element (identified by ref/selector/text). " +
+        "Type text into an input, textarea or contenteditable element (identified by ref/selector/target_text). " +
         "By default it replaces the existing value; set submit=true to press Enter / submit the form afterwards. " +
         "Passing x,y for iframe input briefly attaches Chrome's debugger.",
       input: obj(
         {
-          ...targetArgs,
+          ref: targetArgs.ref,
+          selector: targetArgs.selector,
+          target_text: str("Visible text of the target element, as an alternative to ref/selector."),
+          tab_id: tabArg,
           ...coordinateArgs,
           text: str("Text to type."),
           clear: bool("Replace existing content (default true)."),
@@ -920,7 +1018,7 @@ export default {
         ? config.port
         : BASE_PORT
 
-    const infoFn = () => readServiceInfo(ctx)
+    const infoFn = () => readServiceInfo()
     const server = startServer(config.token, port, infoFn)
     let producer: any = null
     if (!server) {
@@ -932,9 +1030,9 @@ export default {
         },
         infoFn,
       )
-      console.error(`[browser-bridge] joined an existing bridge as producer on ${port}`)
+      bridgeLog(`[browser-bridge] joined an existing bridge as producer on ${port}`)
     } else {
-      console.error(`[browser-bridge] listening on ws://127.0.0.1:${port}`)
+      bridgeLog(`[browser-bridge] listening on ws://127.0.0.1:${port}`)
     }
 
     // Clear the page halo when a browser-driving session finishes.
@@ -963,8 +1061,7 @@ export default {
 
     // The V2 shared service can start on a random port. Read its registration
     // file and tell the extension when it appears/changes. Only the bridge
-    // owner broadcasts so producer instances cannot overwrite the project
-    // directory with their own location.
+    // owner broadcasts so producer instances cannot overwrite the endpoint.
     let endpointTimer: ReturnType<typeof setInterval> | null = null
     if (server) {
       let lastEndpoint = JSON.stringify(infoFn())
@@ -1001,8 +1098,11 @@ export default {
 
     return () => {
       controller.abort()
-      if (endpointTimer) clearInterval(endpointTimer)
-      cleanupBridge(server, producer)
+      // The owner keeps its server alive across plugin reloads, so keep the
+      // endpoint watcher too; otherwise a reload would stop service.json
+      // updates from reaching the extension.
+      if (endpointTimer && !server) clearInterval(endpointTimer)
+      cleanupBridge(producer)
     }
   },
 }

@@ -4,7 +4,7 @@ import { ensureBridgeConnected, initBridge, restartBridge } from '../lib/bridge'
 import { clearConsole, pushConsole } from '../lib/console-buffer'
 import { detachAll, initDebugger, isAttached } from '../lib/debugger'
 import { forgetAgentWindow, forgetTab, handleRequest } from '../lib/handlers'
-import { forgetWindow } from '../lib/routing'
+import { bindSessionWindow, forgetSession, forgetWindow } from '../lib/routing'
 import { healOpenTabs } from '../lib/inject'
 import type { ConsoleEntry } from '../lib/protocol'
 import { settings } from '../lib/settings'
@@ -47,6 +47,31 @@ export default defineBackground(() => {
         restartBridge()
         sendResponse({ ok: true, result: 'reconnecting' })
         return undefined
+      }
+      if (msg.method === 'session.bind' || msg.method === 'session.forget') {
+        const sessionID = typeof msg.params?.sessionID === 'string' ? msg.params.sessionID : ''
+        void (async () => {
+          try {
+            if (msg.method === 'session.bind') {
+              // Only the background worker resolves bindings, so concurrent
+              // side panels cannot race and steal one session from each other.
+              const windowId = msg.windowId
+              if (!sessionID || typeof windowId !== 'number') {
+                sendResponse({ ok: true, result: false })
+                return
+              }
+              const win = await browser.windows.get(windowId).catch(() => null)
+              const bound = win?.id != null ? await bindSessionWindow(sessionID, windowId) : false
+              sendResponse({ ok: true, result: bound })
+              return
+            }
+            if (sessionID) await forgetSession(sessionID)
+            sendResponse({ ok: true, result: true })
+          } catch (error) {
+            sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) })
+          }
+        })()
+        return true
       }
       const context = typeof msg.windowId === 'number' ? { windowId: msg.windowId } : {}
       handleRequest(msg.method, msg.params ?? {}, context).then(

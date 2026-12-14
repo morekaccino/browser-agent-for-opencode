@@ -15,8 +15,7 @@ import {
   snapshotFrames,
 } from './debugger'
 import { ensureContentScript } from './inject'
-import { windowForSession } from './routing'
-import { agentGroupIdsItem, settings } from './settings'
+import { settings } from './settings'
 import { haloCloudColors, resolveMode } from './theme'
 import { handleWorkflowRequest } from './workflows/api'
 
@@ -40,22 +39,8 @@ function isScriptUrl(value: string): boolean {
   return /^\s*(?:javascript|data|vbscript):/i.test(value)
 }
 
-/** Agent state is per Chrome window so two windows never share a working tab or group. */
+/** Agent state is per Chrome window so two windows never share a working tab. */
 const agentTabByWindow = new Map<number, number>()
-const agentOwnedTabs = new Set<number>()
-
-/** A short, meaningful group title for a tab — its site name. */
-function titleForTab(tab: Browser.tabs.Tab): string {
-  try {
-    if (tab.url) {
-      const host = new URL(tab.url).hostname.replace(/^www\./, '')
-      if (host) return host
-    }
-  } catch {
-    /* not a URL */
-  }
-  return 'ai tabs'
-}
 
 async function sendHalo(tabId: number, active: boolean): Promise<void> {
   let colors: [string, string, string, string] | undefined
@@ -76,57 +61,6 @@ function agentTabFor(windowId?: number): number | undefined {
   return windowId != null ? agentTabByWindow.get(windowId) : undefined
 }
 
-async function getAgentGroupId(windowId: number): Promise<number | null> {
-  const map = await agentGroupIdsItem.getValue().catch((): Record<string, number> => ({}))
-  const groupId = map[String(windowId)]
-  return typeof groupId === 'number' ? groupId : null
-}
-
-let groupWrite: Promise<void> = Promise.resolve()
-
-async function setAgentGroupId(windowId: number, groupId: number | null): Promise<void> {
-  // Serialize read-modify-write updates when two windows create groups at once.
-  const task = groupWrite.then(async () => {
-    const map = { ...(await agentGroupIdsItem.getValue().catch((): Record<string, number> => ({}))) }
-    if (groupId == null) delete map[String(windowId)]
-    else map[String(windowId)] = groupId
-    await agentGroupIdsItem.setValue(map).catch(() => {})
-  })
-  groupWrite = task.catch(() => {})
-  await task
-}
-
-/** Rename (and possibly re-group) the agent's tabs — the agent names it after the task. */
-async function nameAgentGroup(title: string, tabIdParam?: number, windowId?: number): Promise<string> {
-  const tab = await resolveTab(tabIdParam ?? agentTabFor(windowId), windowId)
-  if (tab.id == null) throw new Error('tab has no id')
-  if (tab.windowId == null) throw new Error('tab has no window')
-  const tabWindowId = tab.windowId
-  const none = browser.tabGroups.TAB_GROUP_ID_NONE
-  let groupId: number | null = null
-  if (tab.groupId != null && tab.groupId !== none) {
-    const group = await browser.tabGroups.get(tab.groupId).catch(() => null)
-    const ours = group?.windowId === tabWindowId && (await getAgentGroupId(tabWindowId)) === group.id
-    if (!ours) {
-      throw new Error('that tab is in the user’s tab group; open a new tab for this task instead')
-    }
-    groupId = group?.id ?? null
-  } else {
-    const stored = await getAgentGroupId(tabWindowId)
-    const storedGroup = stored != null ? await browser.tabGroups.get(stored).catch(() => null) : null
-    groupId = storedGroup?.windowId === tabWindowId ? storedGroup.id : null
-    if (groupId == null) {
-      groupId = await browser.tabs.group({ tabIds: [tab.id] }).catch(() => null)
-      if (groupId == null) throw new Error('could not create a tab group')
-      await setAgentGroupId(tabWindowId, groupId)
-    } else {
-      await browser.tabs.group({ tabIds: [tab.id], groupId }).catch(() => {})
-    }
-  }
-  await browser.tabGroups.update(groupId, { title })
-  return `tab group ${groupId} named "${title}"`
-}
-
 /** Light the halo (page + tab bar) on the tab the agent is working on; at most one per window. */
 async function markAgentTab(tabId: number): Promise<void> {
   const tab = await browser.tabs.get(tabId).catch(() => null)
@@ -137,11 +71,15 @@ async function markAgentTab(tabId: number): Promise<void> {
   void sendHalo(tabId, true)
   if (previous != null && previous !== tabId) void sendHalo(previous, false)
 
-  // "follow the AI": switch the user's view to the working tab (opt-in).
-  // Deliberately no window focus change — never steal focus from other windows/apps.
+  // "follow the AI": switch this window's view to the working tab (opt-in).
+  // The setting is per window, and this deliberately never focuses another
+  // window or steals focus from other windows/apps.
   void (async () => {
     try {
-      if (!(await settings.followAgent.getValue())) return
+      const follow = (await settings.followAgentByWindow.getValue().catch((): Record<string, boolean> => ({})))[
+        String(windowId)
+      ]
+      if (follow !== true) return
       const latest = await browser.tabs.get(tabId)
       if (latest.id == null) return
       await browser.tabs.update(latest.id, { active: true }).catch(() => {})
@@ -151,39 +89,12 @@ async function markAgentTab(tabId: number): Promise<void> {
   })()
 }
 
-/** Tabs the agent opens join one shared group per window, named after the first site it touched. */
-async function groupAgentTab(tabId: number): Promise<void> {
-  try {
-    agentOwnedTabs.add(tabId)
-    const tab = await browser.tabs.get(tabId).catch(() => null)
-    if (!tab || tab.windowId == null) return
-    const windowId = tab.windowId
-    const stored = await getAgentGroupId(windowId)
-    const storedGroup = stored != null ? await browser.tabGroups.get(stored).catch(() => null) : null
-    const groupId = storedGroup?.windowId === windowId ? storedGroup.id : null
-    if (groupId == null) {
-      const created = await browser.tabs.group({ tabIds: [tabId] }).catch(() => null)
-      if (created == null) return
-      await setAgentGroupId(windowId, created)
-      await browser.tabGroups.update(created, { title: titleForTab(tab), color: 'blue' }).catch(() => {})
-    } else {
-      await browser.tabs.group({ tabIds: [tabId], groupId }).catch(() => {})
-    }
-  } catch {
-    /* tabGroups unavailable */
-  }
-}
-
 /** Drop per-window agent state when its Chrome window closes. */
 export function forgetAgentWindow(windowId: number): void {
-  const tabId = agentTabByWindow.get(windowId)
-  if (tabId != null) agentOwnedTabs.delete(tabId)
   agentTabByWindow.delete(windowId)
-  void setAgentGroupId(windowId, null)
 }
 
 export function forgetTab(tabId: number): void {
-  agentOwnedTabs.delete(tabId)
   for (const [windowId, id] of agentTabByWindow) {
     if (id === tabId) agentTabByWindow.delete(windowId)
   }
@@ -200,24 +111,21 @@ export async function clearAgentActivity(windowId?: number): Promise<void> {
 }
 
 export async function resolveTab(tabId?: number, windowId?: number): Promise<Browser.tabs.Tab> {
+  if (windowId == null) {
+    throw new Error(
+      'this session is not attached to a Chrome window yet. Click inside the side panel and retry.',
+    )
+  }
   if (tabId != null) {
     const tab = await browser.tabs.get(tabId).catch(() => null)
     if (!tab) throw new Error(`tab ${tabId} does not exist`)
-    if (windowId != null && tab.windowId !== windowId) {
+    if (tab.windowId !== windowId) {
       throw new Error(`tab ${tabId} is in another Chrome window; this session is scoped to window ${windowId}`)
     }
     return tab
   }
-  if (windowId != null) {
-    const [active] = await browser.tabs.query({ active: true, windowId })
-    if (active) return active
-  }
-  const [active] = await browser.tabs.query({ active: true, lastFocusedWindow: true })
-  if (!active) {
-    const [any] = await browser.tabs.query({ active: true })
-    if (!any) throw new Error('no active tab found')
-    return any
-  }
+  const [active] = await browser.tabs.query({ active: true, windowId })
+  if (!active) throw new Error(`no active tab found in Chrome window ${windowId}`)
   return active
 }
 
@@ -363,21 +271,29 @@ export async function handleRequest(
       return 'pong'
 
     case 'tabs.list': {
-      // A session without a window must not be shown the user's tabs.
-      if (windowId == null && context.sessionID) return '(no tabs yet)'
-      const tabs = await browser.tabs.query(windowId != null ? { windowId } : {})
+      // A session without a window must never be shown another window's tabs.
+      if (windowId == null) {
+        throw new Error(
+          'this session is not attached to a Chrome window yet. Click inside the side panel and retry.',
+        )
+      }
+      const tabs = await browser.tabs.query({ windowId })
       return formatTabList(tabs)
     }
 
     case 'tabs.new': {
+      if (windowId == null) {
+        throw new Error(
+          'this session is not attached to a Chrome window yet. Click inside the side panel and retry.',
+        )
+      }
       const url = typeof params.url === 'string' && params.url ? params.url : 'about:blank'
       if (readOnly && isScriptUrl(url)) readOnlyBlocked('opening a script URL in a new tab')
       const tab = await browser.tabs.create({
         url,
         active: params.active !== false,
-        ...(windowId != null ? { windowId } : {}),
+        windowId,
       })
-      if (tab.id != null) void groupAgentTab(tab.id)
       if (tab.id != null && tab.status !== 'complete') await waitForLoad(tab.id)
       const fresh = tab.id != null ? await browser.tabs.get(tab.id).catch(() => tab) : tab
       return `opened tab ${fresh.id}: ${fresh.title ?? ''} — ${fresh.url ?? ''}`
@@ -401,27 +317,16 @@ export async function handleRequest(
     }
 
     case 'agent.reveal': {
-      const sessionID = typeof params.sessionID === 'string' ? params.sessionID : context.sessionID
-      const boundWindow = sessionID ? ((await windowForSession(sessionID)) ?? windowId) : windowId
-      const tabId = agentTabFor(boundWindow)
+      // Stay inside this panel's window: revealing an agent tab must never
+      // focus or activate anything in another Chrome window.
+      if (windowId == null) throw new Error('this panel has not resolved its Chrome window yet')
+      const tabId = agentTabFor(windowId)
       if (tabId == null) throw new Error('the agent is not working on a tab right now')
       const tab = await browser.tabs.get(tabId).catch(() => null)
       if (!tab || tab.id == null) throw new Error('the agent tab was closed')
       await browser.tabs.update(tab.id, { active: true })
       if (tab.windowId != null) await browser.windows.update(tab.windowId, { focused: true }).catch(() => {})
       return `revealed tab ${tab.id}: ${tab.title ?? ''}`
-    }
-
-    case 'tabs.group': {
-      const title = String(params.title ?? '').trim()
-      if (!title) throw new Error('title is required (a short, meaningful name for the group)')
-      // Never fall back to the user's active tab for group naming. That would
-      // move their tab into a group and change the tab-strip/page size.
-      const targetTab = tabIdParam ?? agentTabFor(windowId)
-      if (targetTab == null || !agentOwnedTabs.has(targetTab)) {
-        throw new Error('pass the tab_id of a tab the agent opened before naming its group')
-      }
-      return nameAgentGroup(title.slice(0, 40), targetTab, windowId)
     }
 
     case 'upload': {

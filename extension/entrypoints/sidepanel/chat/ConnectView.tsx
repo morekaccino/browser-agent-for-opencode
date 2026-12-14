@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { browser } from 'wxt/browser'
 import { Button } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 function pluginsPath(): string {
   return /windows/i.test(navigator.userAgent)
@@ -59,7 +60,7 @@ export function ConnectView({
     <div className="connect-view">
       <div className="connect-hero">
         <span className="connect-icon" aria-hidden="true">
-          <span className="msym xl" aria-hidden="true">cable</span>
+          <Icon name="cable" className="xl" />
         </span>
         <h1>Connect opencode</h1>
         <p>
@@ -82,7 +83,7 @@ export function ConnectView({
 
       <ol className="connect-steps">
         <li className={serverConnected ? 'is-done' : ''}>
-          <span className="connect-step-number">{serverConnected ? <span className="msym sm">check</span> : '1'}</span>
+          <span className="connect-step-number">{serverConnected ? <Icon name="check" className="sm" /> : '1'}</span>
           <div>
             <strong>Install and start opencode</strong>
             <p>Use the installer for your platform, then run opencode once. Configure a model provider.</p>
@@ -97,7 +98,7 @@ export function ConnectView({
           </div>
         </li>
         <li className={bridgeConnected ? 'is-done' : ''}>
-          <span className="connect-step-number">{bridgeConnected ? <span className="msym sm">check</span> : '2'}</span>
+          <span className="connect-step-number">{bridgeConnected ? <Icon name="check" className="sm" /> : '2'}</span>
           <div>
             <strong>Add the browser bridge plugin</strong>
             <p>Download the plugin and put it in your opencode plugins folder. The bridge creates its config on first run.</p>
@@ -115,7 +116,7 @@ export function ConnectView({
         </li>
         <li className={serverConnected && bridgeConnected ? 'is-done' : ''}>
           <span className="connect-step-number">
-            {serverConnected && bridgeConnected ? <span className="msym sm">check</span> : '3'}
+            {serverConnected && bridgeConnected ? <Icon name="check" className="sm" /> : '3'}
           </span>
           <div>
             <strong>Restart opencode and reconnect</strong>

@@ -7,24 +7,27 @@ import { bridgeStatusItem, settings } from './settings'
 import { notifyAgentIdle } from './workflows/runner'
 import { getWorkflowSessionPolicy } from './workflows/store'
 
-const PORT_ATTEMPTS = 10
 const PING_INTERVAL = 20000
 const BACKOFF = [1000, 2000, 5000, 10000]
-const HOSTS = ['localhost', '127.0.0.1']
+const BRIDGE_HOST = 'localhost'
 
 let socket: WebSocket | null = null
 let pingTimer: ReturnType<typeof setInterval> | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let attempt = 0
-let portOffset = 0
-let hostIndex = 0
 let stopped = true
 let connecting = false
 let generation = 0
 let lastMessageAt = 0
 let applyingToken = false
+let lastStatusKey = ''
 
 async function setStatus(status: BridgeStatus): Promise<void> {
+  // Status is persisted to chrome.storage. Writing an identical value on every
+  // reconnect attempt is pure churn, so only write when something changed.
+  const key = JSON.stringify(status)
+  if (key === lastStatusKey) return
+  lastStatusKey = key
   await bridgeStatusItem.setValue(status).catch(() => {})
 }
 
@@ -59,22 +62,20 @@ async function connect(): Promise<void> {
   const gen = generation
   let retry = true
   try {
-    const basePort = await settings.bridgePort.getValue()
+    const port = await settings.bridgePort.getValue()
     const token = await settings.bridgeToken.getValue()
     if (gen !== generation || stopped) return
-    const port = basePort + portOffset
-    const host = HOSTS[hostIndex % HOSTS.length]!
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       retry = false
       await setStatus({ state: 'error', detail: `invalid bridge port: ${port}` })
       return
     }
-    await setStatus({ state: 'connecting', port, detail: `connecting to ws://${host}:${port}` })
+    await setStatus({ state: 'connecting', port, detail: `connecting to ws://${BRIDGE_HOST}:${port}` })
     if (gen !== generation || stopped) return
 
     let ws: WebSocket
     try {
-      ws = new WebSocket(`ws://${host}:${port}`)
+      ws = new WebSocket(`ws://${BRIDGE_HOST}:${port}`)
     } catch (error) {
       await setStatus({
         state: 'error',
@@ -118,7 +119,6 @@ async function connect(): Promise<void> {
       }
       if (socket === ws) socket = null
       await setStatus({ state: 'disconnected', detail: 'could not reach the plugin bridge' })
-      hostIndex++
       scheduleReconnect()
       return
     }
@@ -190,9 +190,8 @@ async function connect(): Promise<void> {
   }
 }
 
-function scheduleReconnect(resetPort = false): void {
+function scheduleReconnect(): void {
   if (stopped || reconnectTimer) return
-  portOffset = resetPort ? 0 : (portOffset + 1) % PORT_ATTEMPTS
   const delay = BACKOFF[Math.min(attempt, BACKOFF.length - 1)]
   attempt++
   reconnectTimer = setTimeout(() => {
@@ -247,8 +246,6 @@ async function onMessage(raw: string): Promise<void> {
   switch (msg.type) {
     case 'welcome': {
       attempt = 0
-      portOffset = 0
-      hostIndex = 0
       const port = socket ? portFromSocket(socket) : undefined
       const discovered = msg.opencode ? ` · opencode ${msg.opencode.version ?? 'local'}` : ''
       await syncPairedToken(msg.token)
@@ -262,21 +259,17 @@ async function onMessage(raw: string): Promise<void> {
     }
     case 'error': {
       await setStatus({ state: 'error', detail: msg.message })
-      if (/invalid bridge token/i.test(msg.message)) {
-        // The plugin token changed; drop ours and retry so the bridge can
-        // auto-pair again (unless the plugin requires a token).
-        applyingToken = true
-        await settings.bridgeToken.setValue('').catch(() => {})
-        applyingToken = false
-      }
+      // Never clear the stored token on a mismatch. A bridge with
+      // requireToken:true would become unrecoverable, and tokenless pairing
+      // does not depend on the old token anyway: the welcome message syncs
+      // the current one.
       try {
         socket?.close()
       } catch {
         /* ignore */
       }
       socket = null
-      // A token/version rejection will repeat on every port — retry the base port.
-      scheduleReconnect(true)
+      scheduleReconnect()
       break
     }
     case 'request': {
@@ -382,8 +375,6 @@ function portFromSocket(ws: WebSocket): number | undefined {
 export function restartBridge(): void {
   stopBridge()
   stopped = false
-  portOffset = 0
-  hostIndex = 0
   attempt = 0
   void connect()
 }
@@ -392,8 +383,6 @@ export function restartBridge(): void {
 export function ensureBridgeConnected(): void {
   if (stopped) {
     stopped = false
-    portOffset = 0
-    hostIndex = 0
     attempt = 0
   }
   if (!socket && !connecting) {

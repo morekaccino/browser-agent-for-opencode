@@ -3,6 +3,7 @@ import type { ModelOption } from '../useOpencode'
 import type { LayoutMode } from '../design/useLayoutMode'
 import { Badge, SearchField, Sheet } from '../design/primitives'
 import { ProviderAvatar } from './ProviderAvatar'
+import { Icon } from '../design/Icon'
 
 export function ModelSheet({
   open,
@@ -80,7 +81,7 @@ export function ModelSheet({
                     </span>
                   </span>
                   {model.variants.length > 0 ? <Badge tone="neutral" icon="speed">{model.variants.length}</Badge> : null}
-                  {selected ? <span className="msym sm model-check" aria-hidden="true">check</span> : null}
+                  {selected ? <Icon name="check" className="sm model-check" /> : null}
                 </button>
               )
             })}

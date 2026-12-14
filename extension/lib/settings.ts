@@ -33,7 +33,7 @@ export const settings = {
    * When on, the bridge's welcome message overwrites URL/auth above.
    */
   opencodeAutoDiscover: storage.defineItem<boolean>('local:opencodeAutoDiscover', { fallback: true }),
-  /** Last endpoint reported by the plugin bridge (also used for project directory). */
+  /** Last endpoint reported by the plugin bridge. */
   opencodeEndpoint: storage.defineItem<(OpencodeEndpoint & { at: number }) | null>('local:opencodeEndpoint', {
     fallback: null,
   }),
@@ -43,8 +43,8 @@ export const settings = {
   onboardingComplete: storage.defineItem<boolean>('local:onboardingComplete', { fallback: false }),
   /** Prepend a page snapshot to every prompt sent from the panel. */
   includePageContext: storage.defineItem<boolean>('local:includePageContext', { fallback: true }),
-  /** Switch the user's view to whichever tab the agent is working on. */
-  followAgent: storage.defineItem<boolean>('local:followAgent', { fallback: false }),
+  /** Switch a Chrome window's view to whichever tab the agent is working on there. */
+  followAgentByWindow: storage.defineItem<Record<string, boolean>>('local:followAgentByWindow', { fallback: {} }),
   /** Last model used in the side panel. */
   lastModel: storage.defineItem<{ providerID: string; modelID: string } | null>('local:lastModel', { fallback: null }),
   /** Last opencode agent used in the side panel (build / plan / …). */
@@ -59,9 +59,4 @@ export const settings = {
 
 export const bridgeStatusItem = storage.defineItem<BridgeStatus>('local:bridgeStatus', {
   fallback: { state: 'disconnected' },
-})
-
-/** Chrome tab-group id per window for the "tabs the agent opened" group. */
-export const agentGroupIdsItem = storage.defineItem<Record<string, number>>('session:agentGroupIds', {
-  fallback: {},
 })

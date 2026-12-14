@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { UiMessage, UiPart } from '../useOpencode'
 import { Markdown } from '../components/Markdown'
 import { Badge, Button, Chip, EmptyState, IconButton } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 async function copy(text: string): Promise<void> {
   try {
@@ -53,7 +54,7 @@ function ActivityRow({ part }: { part: UiPart }) {
   return (
     <div className={`tool-row tool-row-${status}`}>
       <span className="tool-row-icon">
-        <span className="msym sm" aria-hidden="true">{toolIcon(part.tool)}</span>
+        <Icon name={toolIcon(part.tool)} className="sm" />
       </span>
       <div className="tool-row-main">
         <div className="tool-row-head">
@@ -105,15 +106,13 @@ function ActivityGroup({ parts }: { parts: UiPart[] }) {
     <div className={`activity-group${open ? ' is-open' : ''}`}>
       <button type="button" className="activity-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
         <span className={`activity-status${running ? ' is-running' : failed ? ' is-error' : ' is-done'}`}>
-          <span className="msym sm" aria-hidden="true">
-            {running ? 'progress_activity' : failed ? 'error' : 'check'}
-          </span>
+          <Icon name={running ? 'progress_activity' : failed ? 'error' : 'check'} className="sm" />
         </span>
         <span className="activity-title">Activity</span>
         <span className="activity-summary">
           {summary || `${parts.length} step${parts.length === 1 ? '' : 's'}`}
         </span>
-        <span className={`msym sm activity-chevron${open ? ' is-open' : ''}`} aria-hidden="true">expand_more</span>
+        <Icon name="expand_more" className={`sm activity-chevron${open ? ' is-open' : ''}`} />
       </button>
       {open ? <div className="activity-body">{parts.map((part) => <ActivityRow key={part.id} part={part} />)}</div> : null}
     </div>
@@ -126,10 +125,10 @@ function ReasoningGroup({ parts }: { parts: UiPart[] }) {
   return (
     <details className="reasoning-group">
       <summary>
-        <span className="msym sm" aria-hidden="true">psychology</span>
+        <Icon name="psychology" className="sm" />
         <span>Thought</span>
         <span className="reasoning-meta">{parts.length > 1 ? `${parts.length} steps` : '1 step'}</span>
-        <span className="msym sm reasoning-chevron" aria-hidden="true">expand_more</span>
+        <Icon name="expand_more" className="sm reasoning-chevron" />
       </summary>
       <div className="reasoning-body">{text}</div>
     </details>
@@ -221,7 +220,7 @@ function AssistantMessage({
       ) : null}
       {message.error ? (
         <div className="message-error" role="alert">
-          <span className="msym sm" aria-hidden="true">error</span>
+          <Icon name="error" className="sm" />
           <span>{message.error.message ?? 'The run failed.'}</span>
         </div>
       ) : null}
@@ -337,7 +336,7 @@ export function ChatFeed({
             ) : null}
             {showGlobalError ? (
               <div className="chat-error" role="alert">
-                <span className="msym sm" aria-hidden="true">error</span>
+                <Icon name="error" className="sm" />
                 <span>{error}</span>
                 <div className="chat-error-actions">
                   {onRetry ? (
@@ -358,7 +357,7 @@ export function ChatFeed({
       </div>
       {showJump ? (
         <button type="button" className="jump-latest" onClick={() => scrollToBottom(true)} aria-label="Jump to latest">
-          <span className="msym sm" aria-hidden="true">arrow_downward</span>
+          <Icon name="arrow_downward" className="sm" />
           Latest
         </button>
       ) : null}

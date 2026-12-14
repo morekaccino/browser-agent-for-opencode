@@ -6,6 +6,7 @@ import type { LayoutMode } from '../design/useLayoutMode'
 import { AppBar } from '../shell/AppBar'
 import { Badge, Button, EmptyState, IconButton, ListItem, Menu, MiniSwitch, Sheet } from '../design/primitives'
 import { WorkflowEditor } from './WorkflowEditor'
+import { Icon } from '../design/Icon'
 
 function statusLabel(status: WorkflowRunStatus): string {
   switch (status) {
@@ -108,7 +109,7 @@ function WorkflowCard({
       <div className="workflow-card-top">
         <button type="button" className="workflow-card-main" onClick={onOpen}>
           <span className={`workflow-avatar${workflow.enabled ? ' is-active' : ''}`}>
-            <span className="msym sm" aria-hidden="true">{workflow.enabled ? 'schedule' : 'schedule_send'}</span>
+            <Icon name={workflow.enabled ? 'schedule' : 'schedule_send'} className="sm" />
           </span>
           <span className="workflow-card-title">
             <strong>{workflow.name}</strong>
@@ -145,7 +146,7 @@ function WorkflowCard({
         )}
         {latest ? (
           <span className={`workflow-last workflow-last-${latest.status}`}>
-            <span className="msym sm" aria-hidden="true">{statusIcon(latest.status)}</span>
+            <Icon name={statusIcon(latest.status)} className="sm" />
             {statusLabel(latest.status)} {relativeTime(latest.finishedAt ?? latest.startedAt ?? latest.queuedAt, now)}
           </span>
         ) : null}
@@ -363,7 +364,7 @@ export function WorkflowsView({
               {(runsByWorkflow.get(selected.id) ?? []).map((run) => (
                 <ListItem
                   key={run.id}
-                  leading={<span className={`msym sm run-icon run-icon-${run.status}`} aria-hidden="true">{statusIcon(run.status)}</span>}
+                  leading={<Icon name={statusIcon(run.status)} className={`sm run-icon run-icon-${run.status}`} />}
                   headline={
                     <span className="run-headline">
                       {statusLabel(run.status)}
@@ -428,14 +429,14 @@ export function WorkflowsView({
         <div className="workflow-list-pane">
           {error ? (
             <div className="inline-notice is-error" role="alert">
-              <span className="msym sm" aria-hidden="true">error</span>
+              <Icon name="error" className="sm" />
               {error}
             </div>
           ) : null}
 
           {activeRun ? (
             <div className={`active-run active-run-${activeRun.status}`}>
-              <span className={`msym run-icon run-icon-${activeRun.status}`} aria-hidden="true">{statusIcon(activeRun.status)}</span>
+              <Icon name={statusIcon(activeRun.status)} className={`run-icon run-icon-${activeRun.status}`} />
               <div className="active-run-body">
                 <strong>{activeWorkflow?.name ?? activeRun.workflowName}</strong>
                 <span>

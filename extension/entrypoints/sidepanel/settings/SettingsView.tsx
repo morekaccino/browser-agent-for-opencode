@@ -6,8 +6,7 @@ import { basicAuthHeader } from '../../../lib/auth'
 import type { LayoutMode } from '../design/useLayoutMode'
 import { Button, Field, ListItem, SegmentedControl, Switch, TextInput } from '../design/primitives'
 import { AppBar } from '../shell/AppBar'
-
-const SEED_PRESETS = ['#6750A4', '#0B57D0', '#146C2E', '#8F4C38', '#7D5260', '#3F5AA6']
+import { Icon } from '../design/Icon'
 
 interface FormState {
   opencodeUrl: string
@@ -17,7 +16,6 @@ interface FormState {
   bridgePort: number
   bridgeToken: string
   consoleEngine: 'hook' | 'debugger'
-  seed: string
   themeMode: 'auto' | 'light' | 'dark'
 }
 
@@ -29,7 +27,6 @@ const EMPTY: FormState = {
   bridgePort: 8767,
   bridgeToken: '',
   consoleEngine: 'hook',
-  seed: '#6750A4',
   themeMode: 'auto',
 }
 
@@ -73,7 +70,7 @@ export function SettingsView({
 
   useEffect(() => {
     void (async () => {
-      const [opencodeUrl, username, password, autoDiscover, bridgePort, bridgeToken, consoleEngine, seed, themeMode, endpoint] =
+      const [opencodeUrl, username, password, autoDiscover, bridgePort, bridgeToken, consoleEngine, themeMode, endpoint] =
         await Promise.all([
           settings.opencodeUrl.getValue(),
           settings.opencodeUsername.getValue(),
@@ -82,11 +79,10 @@ export function SettingsView({
           settings.bridgePort.getValue(),
           settings.bridgeToken.getValue(),
           settings.consoleEngine.getValue(),
-          settings.themeSeed.getValue(),
           settings.themeMode.getValue(),
           settings.opencodeEndpoint.getValue(),
         ])
-      setForm({ opencodeUrl, username, password, autoDiscover, bridgePort, bridgeToken, consoleEngine, seed, themeMode })
+      setForm({ opencodeUrl, username, password, autoDiscover, bridgePort, bridgeToken, consoleEngine, themeMode })
       setDiscovered(endpoint)
       setLoaded(true)
     })()
@@ -131,9 +127,9 @@ export function SettingsView({
     await settings.consoleEngine.setValue(value)
   }
 
-  const updateTheme = async (seed: string, themeMode: FormState['themeMode']) => {
-    setForm((previous) => ({ ...previous, seed, themeMode }))
-    await Promise.all([settings.themeSeed.setValue(seed), settings.themeMode.setValue(themeMode)])
+  const updateTheme = async (themeMode: FormState['themeMode']) => {
+    setForm((previous) => ({ ...previous, themeMode }))
+    await settings.themeMode.setValue(themeMode)
   }
 
   const scrollTo = (id: string) => {
@@ -183,9 +179,7 @@ export function SettingsView({
                 key={item.id}
                 selected={activeSection === item.id}
                 leading={
-                  <span className={`msym sm${activeSection === item.id ? ' filled' : ''}`} aria-hidden="true">
-                    {item.icon}
-                  </span>
+                  <Icon name={item.icon} className={activeSection === item.id ? 'sm is-filled' : 'sm'} />
                 }
                 headline={item.label}
                 onClick={() => scrollTo(item.id)}
@@ -237,7 +231,7 @@ export function SettingsView({
               />
               <button type="button" className="settings-disclosure" onClick={() => setManualOpen((value) => !value)}>
                 <span>Manual connection</span>
-                <span className={`msym sm${manualOpen ? ' is-open' : ''}`} aria-hidden="true">expand_more</span>
+                <Icon name="expand_more" className={`sm${manualOpen ? ' is-open' : ''}`} />
               </button>
               {manualOpen ? (
                 <div className="settings-manual">
@@ -306,14 +300,14 @@ export function SettingsView({
           <section ref={appearanceRef} className="settings-section">
             <div className="settings-section-head">
               <h2>Appearance</h2>
-              <p>Material 3 color and theme. Changes apply immediately.</p>
+              <p>Theme follows the opencode palette. Changes apply immediately.</p>
             </div>
             <div className="settings-card">
               <div className="settings-field">
                 <span className="settings-field-label">Theme</span>
                 <SegmentedControl
                   value={form.themeMode}
-                  onChange={(value) => void updateTheme(form.seed, value)}
+                  onChange={(value) => void updateTheme(value)}
                   options={[
                     { value: 'auto', label: 'Auto', icon: 'brightness_auto' },
                     { value: 'light', label: 'Light', icon: 'light_mode' },
@@ -321,30 +315,6 @@ export function SettingsView({
                   ]}
                   label="Theme mode"
                 />
-              </div>
-              <div className="settings-field">
-                <span className="settings-field-label">Accent</span>
-                <div className="seed-row">
-                  <div className="seed-swatches">
-                    {SEED_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        className={`seed-swatch${form.seed.toLowerCase() === preset.toLowerCase() ? ' is-selected' : ''}`}
-                        style={{ background: preset }}
-                        title={preset}
-                        aria-label={`Accent ${preset}`}
-                        onClick={() => void updateTheme(preset, form.themeMode)}
-                      />
-                    ))}
-                  </div>
-                  <input
-                    type="color"
-                    value={form.seed}
-                    onChange={(event) => void updateTheme(event.target.value, form.themeMode)}
-                    title="Custom accent color"
-                  />
-                </div>
               </div>
             </div>
           </section>
@@ -381,7 +351,7 @@ export function SettingsView({
                 checked={followAgent}
                 onCheckedChange={() => onToggleFollow()}
                 label="Follow the agent"
-                supporting="Switch your view to the tab the agent is working on."
+                supporting="Switch this window's view to the tab the agent is working on."
               />
             </div>
           </section>
@@ -393,14 +363,14 @@ export function SettingsView({
             </div>
             <div className="settings-card">
               <ListItem
-                leading={<span className="msym sm" aria-hidden="true">policy</span>}
+                leading={<Icon name="policy" className="sm" />}
                 headline="Privacy policy"
                 supporting="What is sent to opencode and your model provider."
-                trailing={<span className="msym sm" aria-hidden="true">open_in_new</span>}
+                trailing={<Icon name="open_in_new" className="sm" />}
                 onClick={() => void browser.tabs.create({ url: PRIVACY_URL })}
               />
               <ListItem
-                leading={<span className="msym sm" aria-hidden="true">visibility</span>}
+                leading={<Icon name="visibility" className="sm" />}
                 headline="Review privacy disclosure"
                 supporting="Show the first-run explanation again."
                 onClick={() => void reviewDisclosure()}

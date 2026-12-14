@@ -38,8 +38,8 @@ what you ask it to do, it may handle:
 
 - **Website content** — page text, HTML/DOM structure, form values, selected
   text, console output, and screenshots of the tab the agent is working on.
-- **Browsing activity** — the URL and title of the active tab, the list of open
-  tabs (titles and URLs), and tab-group information.
+- **Browsing activity** — the URL and title of the active tab and the list of
+  open tabs (titles and URLs).
 - **Form data** — values you or the agent enter into forms, and files you attach
   to a prompt or ask the agent to upload to a file input.
 - **Console data** — page console messages, uncaught errors, and the results of

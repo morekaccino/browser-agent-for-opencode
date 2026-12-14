@@ -10,6 +10,7 @@ licenses apply to those components, not to this project's original code.
 | React | MIT | https://github.com/facebook/react |
 | React DOM | MIT | https://github.com/facebook/react |
 | `@opencode/client` | MIT | https://github.com/anomalyco/opencode |
+| opencode UI icons and design tokens | MIT | https://github.com/anomalyco/opencode |
 | `croner` | MIT | https://github.com/hexagon/croner |
 | `marked` | MIT | https://github.com/markedjs/marked |
 | `dompurify` | MPL-2.0 OR Apache-2.0 (used here under Apache-2.0) | https://github.com/cure53/DOMPurify |
@@ -18,12 +19,12 @@ licenses apply to those components, not to this project's original code.
 
 | Font | License | Project |
 | --- | --- | --- |
-| Roboto | SIL Open Font License 1.1 | https://fonts.google.com/specimen/Roboto |
-| Material Symbols Rounded | SIL Open Font License 1.1 | https://fonts.google.com/icons |
+| Inter | SIL Open Font License 1.1 | https://github.com/rsms/inter |
+| IBM Plex Mono | SIL Open Font License 1.1 | https://github.com/IBM/plex |
 
-The fonts are distributed through `@fontsource/roboto` and
-`@fontsource/material-symbols-rounded`. The SIL Open Font License 1.1 is
-available at https://openfontlicense.org/.
+The fonts are distributed through `@fontsource-variable/inter` and
+`@fontsource/ibm-plex-mono`. The SIL Open Font License 1.1 is available at
+https://openfontlicense.org/.
 
 ## Build-only tools
 

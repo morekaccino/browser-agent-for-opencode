@@ -1,5 +1,6 @@
 import type { LayoutMode } from '../design/useLayoutMode'
 import { Chip, ListItem, Sheet } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 export function ComposerOptionsSheet({
   open,
@@ -37,10 +38,10 @@ export function ComposerOptionsSheet({
             <ListItem
               key={entry.id}
               selected={entry.id === agent}
-              leading={<span className="msym sm" aria-hidden="true">smart_toy</span>}
+              leading={<Icon name="smart_toy" className="sm" />}
               headline={entry.name}
               supporting={entry.description}
-              trailing={entry.id === agent ? <span className="msym sm" aria-hidden="true">check</span> : null}
+              trailing={entry.id === agent ? <Icon name="check" className="sm" /> : null}
               onClick={() => onAgentChange(entry.id)}
             />
           ))}

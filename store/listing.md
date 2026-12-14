@@ -28,7 +28,7 @@ This extension is the browser side. It connects to opencode running on your comp
 - **Browser actions** — click, hover, type, press keys, select, scroll, wait for elements, navigate, and manage tabs.
 - **Console access** — read recent logs and errors; evaluate JavaScript through Chrome's debugger API.
 - **Screenshots** for visual tasks, charts, layouts, and broken styling.
-- **Tabs and downloads** — list, open, close, group, and inspect recent downloads.
+- **Tabs and downloads** — list, open, close, and inspect recent downloads.
 - **Scheduled workflows** — save a self-contained instruction and run it on a schedule. Workflows are read-only by default and block native submissions, send/post-style controls, uploads, and JavaScript execution; you can opt in to broader interactions per workflow.
 
 ### How it works

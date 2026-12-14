@@ -1,5 +1,6 @@
 import type { ActiveTab } from '../hooks'
 import { Button, Chip, Sheet, Switch } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 function hostOf(url?: string): string {
   if (!url) return ''
@@ -48,7 +49,7 @@ export function ContextStrip({
   return (
     <button type="button" className="context-strip" onClick={onClick} title={tab.url}>
       <span className={`context-strip-icon${includeContext ? ' is-on' : ''}`}>
-        <span className="msym sm" aria-hidden="true">web</span>
+        <Icon name="web" className="sm" />
       </span>
       <span className="context-strip-text">
         <span className="context-strip-title">{tab.title || 'No active page'}</span>
@@ -57,7 +58,7 @@ export function ContextStrip({
           {includeContext ? ' · page, tabs (+ screenshot) on' : ' · page context off'}
         </span>
       </span>
-      <span className="msym sm" aria-hidden="true">tune</span>
+      <Icon name="tune" className="sm" />
     </button>
   )
 }
@@ -91,7 +92,7 @@ export function ContextSheet({
     >
       <div className="context-page-card">
         <span className="context-page-icon" aria-hidden="true">
-          <span className="msym" aria-hidden="true">web</span>
+          <Icon name="web" />
         </span>
         <div>
           <strong>{tab.title || 'No active page'}</strong>
@@ -110,7 +111,7 @@ export function ContextSheet({
           checked={followAgent}
           onCheckedChange={() => onToggleFollow()}
           label="Follow the agent"
-          supporting="Switch your view to whichever tab the agent is working on."
+          supporting="Switch this window's view to whichever tab the agent is working on."
         />
       </div>
 

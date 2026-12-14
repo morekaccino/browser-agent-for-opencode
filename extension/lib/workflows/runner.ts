@@ -132,7 +132,7 @@ export async function scheduleAlarms(): Promise<void> {
     const nextQueued = runs
       .filter((run) => run.status === 'queued')
       .reduce<number | null>((min, run) => {
-        const at = run.retryUntil ?? run.queuedAt + WORKFLOW_RETRY_MS
+        const at = Math.min(run.retryUntil ?? Number.POSITIVE_INFINITY, now + WORKFLOW_RETRY_MS)
         return min == null || at < min ? at : min
       }, null)
 

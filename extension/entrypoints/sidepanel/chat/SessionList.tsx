@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import type { SessionInfo } from '@opencode/client'
 import { isRunActive, type SessionRunStatus } from '../useOpencode'
 import { Button, IconButton, Menu, SearchField, TextInput } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 function timeAgo(ts: number): string {
   const diff = Date.now() - ts
@@ -132,7 +133,9 @@ export function SessionList({
       {!loaded ? (
         <div className="session-list-status">Loading sessions…</div>
       ) : groups.length === 0 ? (
-        <div className="session-list-status">{query ? 'No matching sessions' : 'No sessions yet'}</div>
+        <div className="session-list-status">
+          {query ? 'No matching sessions' : 'No sessions for this window yet'}
+        </div>
       ) : (
         <div className="session-list">
           {groups.map(([key, section]) => (
@@ -168,7 +171,7 @@ export function SessionList({
                           {busy ? (status === 'retry' ? ' · retrying' : ' · working') : ''}
                         </span>
                       </span>
-                      {selected ? <span className="msym sm session-check" aria-hidden="true">check</span> : null}
+                      {selected ? <Icon name="check" className="sm session-check" /> : null}
                     </button>
                     <Menu
                       label={`Actions for ${displayTitle(session)}`}

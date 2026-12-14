@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser'
 import { ListItem, Sheet } from '../design/primitives'
 import type { Destination } from './NavRail'
+import { Icon } from '../design/Icon'
 
 const ITEMS: Array<{ id: Destination; icon: string; label: string; supporting: string }> = [
   { id: 'chat', icon: 'forum', label: 'Chat', supporting: 'Work with the current page' },
@@ -46,9 +47,7 @@ export function NavDrawer({
             selected={destination === item.id}
             leading={
               <span className={`drawer-nav-icon${destination === item.id ? ' is-active' : ''}`}>
-                <span className={`msym${destination === item.id ? ' filled' : ''}`} aria-hidden="true">
-                  {item.icon}
-                </span>
+                <Icon name={item.icon} className={destination === item.id ? 'is-filled' : undefined} />
               </span>
             }
             headline={
@@ -58,7 +57,7 @@ export function NavDrawer({
               </span>
             }
             supporting={item.supporting}
-            trailing={destination === item.id ? <span className="msym sm" aria-hidden="true">check</span> : null}
+            trailing={destination === item.id ? <Icon name="check" className="sm" /> : null}
             onClick={() => {
               onChange(item.id)
               onOpenChange(false)
@@ -72,7 +71,7 @@ export function NavDrawer({
           className="drawer-link"
           onClick={() => void browser.tabs.create({ url: 'https://morekaccino.github.io/browser-agent-for-opencode/' })}
         >
-          <span className="msym sm" aria-hidden="true">open_in_new</span>
+          <Icon name="open_in_new" className="sm" />
           Documentation
         </button>
         <button
@@ -80,7 +79,7 @@ export function NavDrawer({
           className="drawer-link"
           onClick={() => void browser.tabs.create({ url: 'https://morekaccino.github.io/browser-agent-for-opencode/privacy.html' })}
         >
-          <span className="msym sm" aria-hidden="true">shield</span>
+          <Icon name="shield" className="sm" />
           Privacy policy
         </button>
         <p>Independent project. Not affiliated with the opencode project or Google.</p>

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AttachedFile } from '../attachments'
-import type { ModelOption } from '../useOpencode'
+import type { MentionAgentOption, ModelOption, SkillOption } from '../useOpencode'
 import type { LayoutMode } from '../design/useLayoutMode'
 import { Chip, IconButton } from '../design/primitives'
 import { ModelSheet } from './ModelSheet'
 import { ComposerOptionsSheet } from './ComposerOptionsSheet'
 import { ProviderAvatar } from './ProviderAvatar'
+import { Icon } from '../design/Icon'
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024
 
@@ -65,11 +66,14 @@ export function ComposerDock({
   models,
   modelValue,
   onModelChange,
+  onModelsRefresh,
   includeContext,
   contextLabel,
   onOpenContext,
   showContextChip = true,
   commands,
+  skills,
+  mentionAgents,
   agents,
   agent,
   onAgentChange,
@@ -85,11 +89,14 @@ export function ComposerDock({
   models: ModelOption[]
   modelValue: string
   onModelChange: (value: string) => void
+  onModelsRefresh: () => void
   includeContext: boolean
   contextLabel: string
   onOpenContext: () => void
   showContextChip?: boolean
   commands: Array<{ name: string; description?: string }>
+  skills: SkillOption[]
+  mentionAgents: MentionAgentOption[]
   agents: Array<{ id: string; name: string; description?: string }>
   agent: string
   onAgentChange: (value: string) => void
@@ -103,6 +110,7 @@ export function ComposerDock({
   const [files, setFiles] = useState<AttachedFile[]>(() => readDraft(draftKey(sessionId))?.files ?? [])
   const [suggestIndex, setSuggestIndex] = useState(0)
   const [suggestDismissed, setSuggestDismissed] = useState(false)
+  const [cursor, setCursor] = useState(0)
   const [modelOpen, setModelOpen] = useState(false)
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -128,9 +136,12 @@ export function ComposerDock({
       saveDraft(draftKey(sessionId), latestRef.current)
       drafts.delete(NO_SESSION_KEY)
       setText(latestRef.current.text)
+      setCursor(latestRef.current.text.length)
       setFiles(latestRef.current.files)
     } else {
-      setText(next?.text ?? '')
+      const nextText = next?.text ?? ''
+      setText(nextText)
+      setCursor(nextText.length)
       setFiles(next?.files ?? [])
     }
     setSuggestDismissed(false)
@@ -167,17 +178,121 @@ export function ComposerDock({
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const slashQuery =
-    !suggestDismissed && text.startsWith('/') && !text.includes(' ') ? text.slice(1).toLowerCase() : null
-  const suggestions =
-    slashQuery != null
-      ? commands.filter((command) => command.name.toLowerCase().startsWith(slashQuery)).slice(0, 8)
-      : []
+  type Suggestion = {
+    id: string
+    kind: 'command' | 'skill' | 'agent'
+    token: string
+    label: string
+    description?: string
+  }
+  const suggestionScore = (token: string, description: string | undefined, query: string) => {
+    if (!query) return 0
+    const value = token.toLowerCase()
+    if (value.startsWith(query)) return 0
+    if (value.includes(query)) return 1
+    if ((description ?? '').toLowerCase().includes(query)) return 2
+    return 3
+  }
+
+  const beforeCursor = text.slice(0, cursor)
+  const mentionMatch = !suggestDismissed ? beforeCursor.match(/(?:^|\s)@([^@]*)$/) : null
+  let mentionStart = -1
+  let mentionQuery = ''
+  if (mentionMatch) {
+    const rawQuery = mentionMatch[1] ?? ''
+    const trimmed = rawQuery.trim()
+    const multiWordPrefix =
+      !/\s/.test(rawQuery) ||
+      (!/\s$/.test(rawQuery) &&
+        !!trimmed &&
+        [...skills.map((skill) => skill.id), ...mentionAgents.map((agent) => agent.name)].some((token) =>
+          token.toLowerCase().startsWith(trimmed.toLowerCase()),
+        ))
+    if (multiWordPrefix) {
+      mentionStart = cursor - rawQuery.length - 1
+      mentionQuery = trimmed.toLowerCase()
+    }
+  }
+
+  const slashMatch = !suggestDismissed ? text.match(/^\/(\S*)$/) : null
+  const slashQuery = slashMatch ? (slashMatch[1] ?? '').toLowerCase() : ''
+  const suggestionMode: 'command' | 'mention' | null =
+    mentionStart >= 0 ? 'mention' : slashMatch ? 'command' : null
+  const suggestions: Suggestion[] =
+    suggestionMode === 'mention'
+      ? [
+          ...skills.map((skill) => ({
+            id: `skill:${skill.id}`,
+            kind: 'skill' as const,
+            token: skill.id,
+            label: `@${skill.id}`,
+            description: skill.description,
+          })),
+          ...mentionAgents.map((agent) => ({
+            id: `agent:${agent.name}`,
+            kind: 'agent' as const,
+            token: agent.name,
+            label: `@${agent.name}`,
+            description: agent.description,
+          })),
+        ]
+          .map((item) => ({ item, score: suggestionScore(item.token, item.description, mentionQuery) }))
+          .filter(({ score }) => score < 3)
+          .sort((a, b) => a.score - b.score)
+          .slice(0, 12)
+          .map(({ item }) => item)
+      : suggestionMode === 'command'
+        ? commands
+            .map((command) => ({
+              id: `command:${command.name}`,
+              kind: 'command' as const,
+              token: command.name,
+              label: `/${command.name}`,
+              description: command.description,
+            }))
+            .map((item) => ({ item, score: suggestionScore(item.token, item.description, slashQuery) }))
+            .filter(({ score }) => score < 3)
+            .sort((a, b) => a.score - b.score)
+            .slice(0, 12)
+            .map(({ item }) => item)
+        : []
+  const activeSuggestIndex = Math.min(suggestIndex, Math.max(suggestions.length - 1, 0))
+
+  const focusAt = (position: number) => {
+    requestAnimationFrame(() => {
+      const element = textareaRef.current
+      if (!element) return
+      element.focus()
+      element.setSelectionRange(position, position)
+    })
+  }
 
   const pickCommand = (name: string) => {
-    setText(`/${name} `)
+    const next = `/${name} `
+    setText(next)
+    setCursor(next.length)
     setSuggestIndex(0)
     setSuggestDismissed(false)
+    focusAt(next.length)
+  }
+
+  const pickMention = (token: string) => {
+    const start = mentionStart >= 0 ? mentionStart : cursor
+    const before = text.slice(0, start)
+    const after = text.slice(cursor).replace(/^\s+/, '')
+    const inserted = `@${token} `
+    const next = `${before}${inserted}${after}`
+    const position = before.length + inserted.length
+    setText(next)
+    setCursor(position)
+    setSuggestIndex(0)
+    setSuggestDismissed(false)
+    focusAt(position)
+  }
+
+  const pickSuggestion = (item: Suggestion) => {
+    if (item.kind === 'command') pickCommand(item.token)
+    else pickMention(item.token)
   }
 
   const addFiles = async (incoming: File[]) => {
@@ -193,6 +308,7 @@ export function ComposerDock({
     if ((!trimmed && files.length === 0) || disabled || busy || submitting) return
     const sendingFiles = files
     setText('')
+    setCursor(0)
     setFiles([])
     setSuggestDismissed(false)
     setSubmitting(true)
@@ -200,6 +316,7 @@ export function ComposerDock({
     setSubmitting(false)
     if (!ok) {
       setText(trimmed)
+      setCursor(trimmed.length)
       setFiles(sendingFiles)
       textareaRef.current?.focus()
     }
@@ -224,27 +341,32 @@ export function ComposerDock({
     >
       {dragOver ? (
         <div className="composer-drop" aria-hidden="true">
-          <span className="msym lg" aria-hidden="true">upload_file</span>
+          <Icon name="upload_file" className="lg" />
           Drop files to attach
         </div>
       ) : null}
 
       {suggestions.length > 0 ? (
-        <div className="composer-suggestions" role="listbox" aria-label="Commands">
-          {suggestions.map((command, index) => (
+        <div
+          className="composer-suggestions"
+          role="listbox"
+          aria-label={suggestionMode === 'command' ? 'Commands' : 'Skills and agents'}
+        >
+          {suggestions.map((item, index) => (
             <button
-              key={command.name}
+              key={item.id}
               type="button"
               role="option"
-              aria-selected={index === suggestIndex}
-              className={`composer-suggestion${index === suggestIndex ? ' is-selected' : ''}`}
+              aria-selected={index === activeSuggestIndex}
+              className={`composer-suggestion${index === activeSuggestIndex ? ' is-selected' : ''}`}
               onMouseDown={(event) => {
                 event.preventDefault()
-                pickCommand(command.name)
+                pickSuggestion(item)
               }}
             >
-              <code>/{command.name}</code>
-              {command.description ? <span>{command.description}</span> : null}
+              <code>{item.label}</code>
+              <span className="composer-suggestion-kind">{item.kind}</span>
+              {item.description ? <span className="composer-suggestion-desc">{item.description}</span> : null}
             </button>
           ))}
         </div>
@@ -277,11 +399,14 @@ export function ComposerDock({
           rows={1}
           className="composer-input"
           aria-label="Message"
-          placeholder={disabled ? 'Connect opencode to start' : 'Ask anything…'}
+          placeholder={disabled ? 'Connect opencode to start' : 'Ask anything… (/ commands · @ skills)'}
           disabled={disabled}
-          title="Enter to send · Shift+Enter for a new line · ⌘K to focus · Esc to stop while working"
+          title="Enter to send · Shift+Enter for a new line · / commands · @ skills and agents · ⌘K to focus · Esc to stop while working"
+          onSelect={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
+          onClick={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
           onChange={(event) => {
             setText(event.target.value)
+            setCursor(event.target.selectionStart ?? event.target.value.length)
             setSuggestIndex(0)
             setSuggestDismissed(false)
           }}
@@ -303,18 +428,18 @@ export function ComposerDock({
             if (suggestions.length > 0) {
               if (event.key === 'ArrowDown') {
                 event.preventDefault()
-                setSuggestIndex((index) => (index + 1) % suggestions.length)
+                setSuggestIndex((activeSuggestIndex + 1) % suggestions.length)
                 return
               }
               if (event.key === 'ArrowUp') {
                 event.preventDefault()
-                setSuggestIndex((index) => (index - 1 + suggestions.length) % suggestions.length)
+                setSuggestIndex((activeSuggestIndex - 1 + suggestions.length) % suggestions.length)
                 return
               }
               if (event.key === 'Tab' || event.key === 'Enter') {
                 event.preventDefault()
-                const command = suggestions[suggestIndex]
-                if (command) pickCommand(command.name)
+                const suggestion = suggestions[activeSuggestIndex]
+                if (suggestion) pickSuggestion(suggestion)
                 return
               }
               if (event.key === 'Escape') {
@@ -355,13 +480,16 @@ export function ComposerDock({
           <button
             type="button"
             className="composer-chip model-chip"
-            onClick={() => setModelOpen(true)}
-            disabled={models.length === 0}
+            onClick={() => {
+              onModelsRefresh()
+              setModelOpen(true)
+            }}
+            disabled={disabled}
             title={currentModel?.label ?? 'Choose a model'}
           >
             {currentModel ? <ProviderAvatar providerID={currentModel.providerID} size={16} /> : null}
             <span className="composer-chip-label">{currentModel?.name ?? 'No model'}</span>
-            <span className="msym sm" aria-hidden="true">arrow_drop_down</span>
+            <Icon name="arrow_drop_down" className="sm" />
           </button>
 
           {showContextChip ? (

@@ -9,7 +9,7 @@ export default defineConfig({
     description: 'Drive Chrome with a local opencode AI agent — page snapshots, clicks, typing, navigation, console access, and scheduled tasks.',
     homepage_url: 'https://morekaccino.github.io/browser-agent-for-opencode/',
     minimum_chrome_version: '114',
-    permissions: ['storage', 'tabs', 'scripting', 'debugger', 'sidePanel', 'alarms', 'tabGroups', 'downloads', 'notifications'],
+    permissions: ['storage', 'tabs', 'scripting', 'debugger', 'sidePanel', 'alarms', 'downloads', 'notifications'],
     host_permissions: ['<all_urls>'],
     action: {
       default_title: 'Browser Agent for opencode',

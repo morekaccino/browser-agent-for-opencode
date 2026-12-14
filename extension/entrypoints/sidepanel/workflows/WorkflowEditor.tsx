@@ -16,6 +16,7 @@ import {
   TextArea,
   TextInput,
 } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 const DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
 const DAY_TITLES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
@@ -213,7 +214,7 @@ export function WorkflowEditor({
     <div className="workflow-editor">
       <header className="workflow-editor-head">
         <button type="button" className="ui-icon-button ui-icon-button-standard ui-icon-button-md" aria-label="Back" onClick={requestClose}>
-          <span className="msym" aria-hidden="true">arrow_back</span>
+          <Icon name="arrow_back" />
         </button>
         <div>
           <h1>{workflow ? 'Edit workflow' : 'New workflow'}</h1>
@@ -224,7 +225,7 @@ export function WorkflowEditor({
       <div className="workflow-editor-scroll">
         {workflow?.source === 'agent' && !workflow.enabled ? (
           <div className="inline-notice">
-            <span className="msym sm" aria-hidden="true">auto_awesome</span>
+            <Icon name="auto_awesome" className="sm" />
             This workflow was drafted from chat. Review the instructions before enabling it.
           </div>
         ) : null}
@@ -383,12 +384,15 @@ export function WorkflowEditor({
               <strong>Run options</strong>
               <small>Model, agent, start URL, timeout</small>
             </span>
-            <span className={`msym sm${advancedOpen ? ' is-open' : ''}`} aria-hidden="true">expand_more</span>
+            <Icon name="expand_more" className={`sm${advancedOpen ? ' is-open' : ''}`} />
           </button>
           {advancedOpen ? (
             <div className="editor-advanced">
               <SelectField label="Model" value={form.modelValue} onChange={(event) => set('modelValue', event.target.value)}>
                 <option value="">Default (last used)</option>
+                {form.modelValue && !models.some((model) => model.value === form.modelValue) ? (
+                  <option value={form.modelValue}>Unavailable · {form.modelValue}</option>
+                ) : null}
                 {models.map((model) => (
                   <option key={model.value} value={model.value}>
                     {model.label}
@@ -397,6 +401,9 @@ export function WorkflowEditor({
               </SelectField>
               <SelectField label="Agent" value={form.agent} onChange={(event) => set('agent', event.target.value)}>
                 <option value="">Default (last used)</option>
+                {form.agent && !agents.some((entry) => entry.id === form.agent) ? (
+                  <option value={form.agent}>Unavailable · {form.agent}</option>
+                ) : null}
                 {agents.map((entry) => (
                   <option key={entry.id} value={entry.id}>
                     {entry.name}
@@ -440,7 +447,7 @@ export function WorkflowEditor({
           />
           {form.allowSubmissions ? (
             <div className="inline-notice is-warning">
-              <span className="msym sm" aria-hidden="true">warning</span>
+              <Icon name="warning" className="sm" />
               This workflow can act on your behalf. Review the instruction and schedule before enabling it.
             </div>
           ) : null}

@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser'
 import { IconButton, Tooltip } from '../design/primitives'
+import { Icon } from '../design/Icon'
 
 export type Destination = 'chat' | 'workflows' | 'settings'
 
@@ -32,9 +33,7 @@ export function NavRail({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onChange(item.id)}
               >
-                <span className={`msym${active ? ' filled' : ''}`} aria-hidden="true">
-                  {item.icon}
-                </span>
+                <Icon name={item.icon} className={active ? 'is-filled' : undefined} />
                 <span className="rail-label">{item.label}</span>
               </button>
             </Tooltip>
