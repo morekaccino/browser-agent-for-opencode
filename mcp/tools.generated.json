@@ -1,0 +1,1052 @@
+[
+  {
+    "name": "browser_tabs",
+    "description": "List, open, close, activate, or release browser tabs. Use this to see what is open, then pass tab_id to other browser_* tools to target a specific tab. Only tabs in this session's Chrome window are listed; other windows are separate contexts and are never touched. Tabs opened with action=new are owned by this session until action=release, the run goes idle, or the tab closes; other opencode sessions cannot steer them meanwhile.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "new",
+            "close",
+            "activate",
+            "release"
+          ],
+          "description": "Operation to perform. release gives up ownership of tabs opened by this session (tab_id for one, omit for all); they stay open."
+        },
+        "url": {
+          "type": "string",
+          "description": "URL for action=new."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "For action=new: open the tab in the foreground (default true). Use false for unattended work."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_snapshot",
+    "description": "Get a text snapshot of a page: URL, title, recent console messages and an indented tree of visible elements. Interactive elements are labelled with [ref=eN] — use those refs for browser_click, browser_type, etc. Open shadow roots and same-origin iframe content are included; cross-origin iframe content needs include_iframes=true. Always take a snapshot before acting, and take a fresh one after navigation or big DOM changes (refs can go stale). Use mode=\"roles\" for a compact flat role list (fewer tokens) or mode=\"diff\" to see only what changed since the previous snapshot of this tab. Pass include_iframes=true to also read cross-origin iframe contents; that path briefly attaches Chrome's debugger.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "full",
+            "roles",
+            "diff"
+          ],
+          "description": "Output format (default full): full = indented tree; roles = flat compact role list; diff = only changed lines since the previous snapshot."
+        },
+        "include_console": {
+          "type": "boolean",
+          "description": "Include recent console entries (default true)."
+        },
+        "include_iframes": {
+          "type": "boolean",
+          "description": "Also scan iframe contents (briefly shows the debugging banner; default false)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_navigate",
+    "description": "Navigate the browser. Pass a URL to go to it (https:// is added if missing), or one of: back, forward, reload. Waits for the page to finish loading.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "URL, or back | forward | reload."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_click",
+    "description": "Click an element. Prefer the [ref=eN] from the latest browser_snapshot; selector or text also work. Clicking may navigate or change the page — take a fresh snapshot afterwards. Passing x,y, modifiers, or coordinate input briefly attaches Chrome's debugger (real mouse events work inside iframes). alert/confirm/prompt dialogs opened by the click are auto-answered per dialog_policy and reported; default dismiss.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Element ref from the latest browser_snapshot (recommended)."
+        },
+        "selector": {
+          "type": "string",
+          "description": "CSS selector as an alternative to ref."
+        },
+        "text": {
+          "type": "string",
+          "description": "Visible text of the element as an alternative to ref."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "x": {
+          "type": "number",
+          "description": "Viewport X coordinate (CSS px). Use for elements inside cross-origin iframes, e.g. from the [iframes] section of browser_snapshot."
+        },
+        "y": {
+          "type": "number",
+          "description": "Viewport Y coordinate (CSS px). Pairs with x; sends a real mouse event through the browser input pipeline."
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Alt",
+              "Control",
+              "Meta",
+              "Shift"
+            ]
+          },
+          "description": "Modifier keys held during the action, e.g. [\"Control\"] or [\"Shift\",\"Alt\"]."
+        },
+        "dialog_policy": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "dismiss"
+          ],
+          "description": "How to answer alert/confirm/prompt dialogs opened by this action (default dismiss)."
+        },
+        "dialog_text": {
+          "type": "string",
+          "description": "Text returned by prompt() when dialog_policy=accept (optional)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_type",
+    "description": "Type text into an input, textarea or contenteditable element (identified by ref/selector/target_text). By default it replaces the existing value; set submit=true to press Enter / submit the form afterwards. Passing x,y for iframe input briefly attaches Chrome's debugger.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Element ref from the latest browser_snapshot (recommended)."
+        },
+        "selector": {
+          "type": "string",
+          "description": "CSS selector as an alternative to ref."
+        },
+        "target_text": {
+          "type": "string",
+          "description": "Visible text of the target element, as an alternative to ref/selector."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "x": {
+          "type": "number",
+          "description": "Viewport X coordinate (CSS px). Use for elements inside cross-origin iframes, e.g. from the [iframes] section of browser_snapshot."
+        },
+        "y": {
+          "type": "number",
+          "description": "Viewport Y coordinate (CSS px). Pairs with x; sends a real mouse event through the browser input pipeline."
+        },
+        "text": {
+          "type": "string",
+          "description": "Text to type."
+        },
+        "clear": {
+          "type": "boolean",
+          "description": "Replace existing content (default true)."
+        },
+        "submit": {
+          "type": "boolean",
+          "description": "Submit the form after typing."
+        },
+        "dialog_policy": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "dismiss"
+          ],
+          "description": "How to answer alert/confirm/prompt dialogs opened by this action (default dismiss)."
+        },
+        "dialog_text": {
+          "type": "string",
+          "description": "Text returned by prompt() when dialog_policy=accept (optional)."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_press",
+    "description": "Press a keyboard key (Enter, Tab, Escape, ArrowDown, PageDown, a letter…) optionally focused on an element. Modifier combos work either as key: \"Control+A\", modifiers: [\"Control\",\"Shift\"], or both. Plain keys use page events and are debugger-free; modifiers, real=true, or x,y use a true OS-level key event through Chrome's debugger (briefly shows the debugging banner). Dialogs opened by the key obey dialog_policy.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Key name or combo, e.g. Enter, Tab, Escape, ArrowUp, a, \"Control+A\"."
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Alt",
+              "Control",
+              "Meta",
+              "Shift"
+            ]
+          },
+          "description": "Modifier keys held during the action, e.g. [\"Control\"] or [\"Shift\",\"Alt\"]."
+        },
+        "real": {
+          "type": "boolean",
+          "description": "Use Chrome's debugger for a true OS-level key event (briefly shows the debugging banner). Default false."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Element ref from the latest browser_snapshot (recommended)."
+        },
+        "selector": {
+          "type": "string",
+          "description": "CSS selector as an alternative to ref."
+        },
+        "text": {
+          "type": "string",
+          "description": "Visible text of the element as an alternative to ref."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "x": {
+          "type": "number",
+          "description": "Viewport X coordinate (CSS px). Use for elements inside cross-origin iframes, e.g. from the [iframes] section of browser_snapshot."
+        },
+        "y": {
+          "type": "number",
+          "description": "Viewport Y coordinate (CSS px). Pairs with x; sends a real mouse event through the browser input pipeline."
+        },
+        "dialog_policy": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "dismiss"
+          ],
+          "description": "How to answer alert/confirm/prompt dialogs opened by this action (default dismiss)."
+        },
+        "dialog_text": {
+          "type": "string",
+          "description": "Text returned by prompt() when dialog_policy=accept (optional)."
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_scroll",
+    "description": "Scroll the page up/down/left/right by an amount in pixels, or scroll a specific element into view by passing ref/selector.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "direction": {
+          "type": "string",
+          "enum": [
+            "up",
+            "down",
+            "left",
+            "right"
+          ],
+          "description": "Scroll direction (default down)."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Pixels to scroll (default 600)."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Element ref from the latest browser_snapshot (recommended)."
+        },
+        "selector": {
+          "type": "string",
+          "description": "CSS selector as an alternative to ref."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_select",
+    "description": "Select an option in a <select> dropdown by its value or its visible label.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Element ref from the latest browser_snapshot (recommended)."
+        },
+        "selector": {
+          "type": "string",
+          "description": "CSS selector as an alternative to ref."
+        },
+        "text": {
+          "type": "string",
+          "description": "Visible text of the element as an alternative to ref."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "value": {
+          "type": "string",
+          "description": "Option value attribute."
+        },
+        "label": {
+          "type": "string",
+          "description": "Visible option text."
+        },
+        "dialog_policy": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "dismiss"
+          ],
+          "description": "How to answer alert/confirm/prompt dialogs opened by this action (default dismiss)."
+        },
+        "dialog_text": {
+          "type": "string",
+          "description": "Text returned by prompt() when dialog_policy=accept (optional)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_hover",
+    "description": "Move the pointer over an element. By default this dispatches page events and is debugger-free; set real=true to move the real pointer and reveal CSS-only hover menus/tooltips (this briefly attaches Chrome's debugger and may show the yellow banner).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Element ref from the latest browser_snapshot (recommended)."
+        },
+        "selector": {
+          "type": "string",
+          "description": "CSS selector as an alternative to ref."
+        },
+        "text": {
+          "type": "string",
+          "description": "Visible text of the element as an alternative to ref."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "x": {
+          "type": "number",
+          "description": "Viewport X coordinate (CSS px). Use for elements inside cross-origin iframes, e.g. from the [iframes] section of browser_snapshot."
+        },
+        "y": {
+          "type": "number",
+          "description": "Viewport Y coordinate (CSS px). Pairs with x; sends a real mouse event through the browser input pipeline."
+        },
+        "real": {
+          "type": "boolean",
+          "description": "Use Chrome's debugger for a real pointer move (briefly shows the debugging banner). Default false."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_wait_for",
+    "description": "Wait until the page contains some text, or an element (by ref or CSS selector) exists and is visible. Useful after actions that load content.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Wait until the page text contains this string."
+        },
+        "selector": {
+          "type": "string",
+          "description": "Wait until this CSS selector matches a visible element."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Wait until this ref is visible."
+        },
+        "timeout_ms": {
+          "type": "number",
+          "description": "Max wait in ms (default 10000, max 60000)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_upload",
+    "description": "Attach local files to a file input (<input type=file>) on the page — for web forms that require uploading a document or photo. Pass absolute file paths on this machine (create the files first with the write tool if needed). You can target the file input directly (ref/selector) or the styled 'Choose file' button/label — the extension finds the real input behind it, even when it is hidden. Whenever a form asks for a file, use this tool instead of asking the user to pick it manually. Note: this briefly attaches Chrome's debugger to the tab (a yellow 'debugging' banner may appear).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Element ref from the latest browser_snapshot (recommended)."
+        },
+        "selector": {
+          "type": "string",
+          "description": "CSS selector as an alternative to ref."
+        },
+        "text": {
+          "type": "string",
+          "description": "Visible text of the element as an alternative to ref."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absolute paths of the files to attach."
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_downloads",
+    "description": "List the browser's recent downloads with their local file paths. After clicking something that downloads a file, use this to find where it was saved, then open it with the read tool (text, PDFs via pdftotext, images) to assess its contents.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number",
+          "description": "How many recent downloads to list (default 10, max 50)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_console",
+    "description": "Work with the page developer console. action=read returns recent console output and errors (capped buffer). action=exec evaluates a JavaScript expression via Chrome's debugger API and returns its result — use $0-less plain JS, e.g. document.title. action=clear empties the buffer. exec briefly attaches the debugger (a yellow banner may appear) and detaches afterward in hook mode.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "clear",
+            "exec"
+          ],
+          "description": "read | clear | exec."
+        },
+        "expression": {
+          "type": "string",
+          "description": "JavaScript expression for action=exec."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max entries for action=read (default 100)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_screenshot",
+    "description": "Capture a PNG screenshot of a tab and save it to disk inside the session's project directory (.opencode-screenshots/ — so no external-directory permission prompts are triggered), returning the file path. Use it when visual layout matters (charts, images, broken styling) — combine with browser_snapshot for full understanding. Pass annotate=true to overlay each interactive element's ref label (set-of-marks) so you can click by ref from the image. Viewport screenshots use Chrome's normal capture API and do not attach the debugger. With full_page=true (default false) the whole scrollable page is captured and the debugger briefly attaches (a yellow banner may appear).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "full_page": {
+          "type": "boolean",
+          "description": "Capture the full scrollable page instead of the viewport (attaches the debugger briefly)."
+        },
+        "annotate": {
+          "type": "boolean",
+          "description": "Overlay ref labels on interactive elements before capturing (set-of-marks); the labelled elements are listed in the result."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_find",
+    "description": "Find visible elements by text and/or role without dumping the whole page. Returns the best matches with [ref=eN] for interactive elements (use them with browser_click/type/select/hover) and plain matches for headings, images and text. Use this instead of a full snapshot when you know what you are looking for; take browser_snapshot for structure or surrounding context.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Text to search for in visible element names and page text (case-insensitive substring; exact matches rank first)."
+        },
+        "role": {
+          "type": "string",
+          "description": "Filter by role or tag: button, link, textbox, checkbox, combobox, heading, img, iframe, text, …"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Maximum matches to return (default 20, max 50)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_js",
+    "description": "Run JavaScript in the page and get the result back. The last expression's value (or an explicit top-level return) is returned as readable JSON or text; top-level await is supported. Runs through Chrome's debugger (a yellow debugging banner may appear briefly). Blocked in read-only workflows. Reusable helpers: save a .js file in .opencode/browser-helpers/ (it may use `args` and top-level return/await) and call browser_js with helper: \"name\" instead of code. Save helpful snippets there as you discover them; helper names are reused across tasks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "JavaScript to run in the page, e.g. \"document.title\" or \"const rows = [...]; return rows.map(...)\". await and return work at the top level."
+        },
+        "helper": {
+          "type": "string",
+          "description": "Name of a saved helper in .opencode/browser-helpers/ (with or without .js), run instead of code. Use args to pass JSON."
+        },
+        "args": {
+          "description": "JSON value exposed as `args` inside code or the helper."
+        },
+        "dialog_policy": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "dismiss"
+          ],
+          "description": "How to answer alert/confirm/prompt dialogs opened by this action (default dismiss)."
+        },
+        "dialog_text": {
+          "type": "string",
+          "description": "Text returned by prompt() when dialog_policy=accept (optional)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_network",
+    "description": "Read recent fetch/XMLHttpRequest traffic for a tab: method, URL, status, duration, errors and captured response bodies. Captured debugger-free by the page hook (last 300 requests; navigation clears the log). action=list shows recent requests (use filter / only_errors); action=body returns the response body for one #id; action=clear empties the log.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "body",
+            "clear"
+          ],
+          "description": "list requests, read a response body, or clear the log."
+        },
+        "id": {
+          "type": "number",
+          "description": "Request #id for action=body (from action=list)."
+        },
+        "filter": {
+          "type": "string",
+          "description": "Only list requests whose URL or method contains this text (case-insensitive)."
+        },
+        "only_errors": {
+          "type": "boolean",
+          "description": "Only list failed requests (network error or HTTP status >= 400)."
+        },
+        "limit": {
+          "type": "number",
+          "description": "How many recent requests for action=list (default 20, max 100)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_drag",
+    "description": "Drag an element to another place with a real mouse event (HTML5 drag-and-drop and pointer-driven drag libraries). Give source and target either as refs/selectors/text (from_ref/from_selector/from_text, to_...) or viewport coordinates (from_x/from_y, to_x/to_y). Briefly attaches Chrome's debugger. Blocked in read-only workflows. Dialogs obey dialog_policy.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from_ref": {
+          "type": "string",
+          "description": "Drag source: element ref from the latest browser_snapshot."
+        },
+        "from_selector": {
+          "type": "string",
+          "description": "Drag source: CSS selector."
+        },
+        "from_text": {
+          "type": "string",
+          "description": "Drag source: visible text of the element."
+        },
+        "from_x": {
+          "type": "number",
+          "description": "Drag source X in viewport pixels (with from_y)."
+        },
+        "from_y": {
+          "type": "number",
+          "description": "Drag source Y in viewport pixels (with from_x)."
+        },
+        "to_ref": {
+          "type": "string",
+          "description": "Drop target: element ref from the latest browser_snapshot."
+        },
+        "to_selector": {
+          "type": "string",
+          "description": "Drop target: CSS selector."
+        },
+        "to_text": {
+          "type": "string",
+          "description": "Drop target: visible text of the element."
+        },
+        "to_x": {
+          "type": "number",
+          "description": "Drop target X in viewport pixels (with to_y)."
+        },
+        "to_y": {
+          "type": "number",
+          "description": "Drop target Y in viewport pixels (with to_x)."
+        },
+        "steps": {
+          "type": "number",
+          "description": "Mouse move steps between source and target (default 10, max 40)."
+        },
+        "dialog_policy": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "dismiss"
+          ],
+          "description": "How to answer alert/confirm/prompt dialogs opened by this action (default dismiss)."
+        },
+        "dialog_text": {
+          "type": "string",
+          "description": "Text returned by prompt() when dialog_policy=accept (optional)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_storage",
+    "description": "Inspect or clear site storage for a tab. action=cookies lists cookies for the tab URL (or url=...); clear_cookies removes matching cookies; local_storage / session_storage list entries; clear_local_storage / clear_session_storage remove them. Values are hidden by default — pass include_values=true only when you need them (they may be session secrets). Clearing actions are blocked in read-only workflows; prefix filters storage keys and name filters cookies.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "cookies",
+            "clear_cookies",
+            "local_storage",
+            "clear_local_storage",
+            "session_storage",
+            "clear_session_storage"
+          ],
+          "description": "Storage operation to perform."
+        },
+        "url": {
+          "type": "string",
+          "description": "http(s) URL for cookies (default: the current tab URL)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Only this cookie name (for cookies and clear_cookies)."
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Only storage keys starting with this prefix (for local/session storage actions)."
+        },
+        "include_values": {
+          "type": "boolean",
+          "description": "Reveal cookie/storage values (default false; values are hidden and only lengths are shown)."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Maximum items to list (default 100, max 500)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_pdf",
+    "description": "Print a tab to PDF and save it in the session project directory (.opencode-exports/), returning the file path. Uses Chrome's print pipeline through the debugger (briefly attaches it). Read the file with the read tool (or pdftotext for text). Landscape, scale, paper size and background options are supported.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        },
+        "landscape": {
+          "type": "boolean",
+          "description": "Landscape orientation (default portrait)."
+        },
+        "print_background": {
+          "type": "boolean",
+          "description": "Print CSS backgrounds (default true)."
+        },
+        "scale": {
+          "type": "number",
+          "description": "Print scale between 0.1 and 2 (default 1)."
+        },
+        "paper_width": {
+          "type": "number",
+          "description": "Paper width in inches (default 8.5)."
+        },
+        "paper_height": {
+          "type": "number",
+          "description": "Paper height in inches (default 11)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_device",
+    "description": "Emulate a device viewport (responsive/mobile testing) on a tab via Chrome's Emulation.setDeviceMetricsOverride. action=set needs width and height; mobile=true emulates a mobile viewport; device_scale_factor is optional. The debugger stays attached while emulation is active; action=reset clears it (closing the tab or switching the console engine also clears it). Screenshots then capture the emulated viewport instead of the physical window.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "set",
+            "reset"
+          ],
+          "description": "Apply or clear a viewport override on this tab."
+        },
+        "width": {
+          "type": "number",
+          "description": "Viewport width in CSS px (100–4000) for action=set."
+        },
+        "height": {
+          "type": "number",
+          "description": "Viewport height in CSS px (50–4000) for action=set."
+        },
+        "mobile": {
+          "type": "boolean",
+          "description": "Emulate a mobile viewport (default false)."
+        },
+        "device_scale_factor": {
+          "type": "number",
+          "description": "Device pixel ratio between 0.25 and 4 (default 1)."
+        },
+        "tab_id": {
+          "type": "number",
+          "description": "Tab id from browser_tabs / browser_snapshot. Defaults to the active tab."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workflow_list",
+    "description": "List the user's scheduled browser workflows (name, id, schedule, enabled state, next run). Workflows are definition-only until the user enables them; this tool does not change anything.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workflow_create",
+    "description": "Create a scheduled workflow for the user. The workflow is saved as a DISABLED DRAFT — tell the user to review and enable it in the side panel's Workflows tab. Use this when the user asks to schedule a recurring browser task. The prompt should be self-contained: a scheduled run cannot ask questions or wait for the user.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Short, meaningful workflow name."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Complete, self-contained instruction for the unattended run."
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "minutes",
+                "hours",
+                "daily",
+                "weekdays",
+                "monthly",
+                "cron",
+                "once"
+              ],
+              "description": "Schedule type."
+            },
+            "every": {
+              "type": "number",
+              "description": "For minutes/hours: interval size."
+            },
+            "time": {
+              "type": "string",
+              "description": "For daily/weekdays/monthly: local time HH:MM."
+            },
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "description": "For weekdays: day numbers 0=Sun … 6=Sat."
+            },
+            "day": {
+              "type": "number",
+              "description": "For monthly: day of month 1–31."
+            },
+            "expression": {
+              "type": "string",
+              "description": "For cron: standard 5-field cron expression."
+            },
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "For once: epoch ms or an ISO date string."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA timezone, e.g. Europe/Berlin. Defaults to the system timezone."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional model as provider/model."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Optional opencode agent name (default: the user's last agent)."
+        },
+        "start_url": {
+          "type": "string",
+          "description": "Optional URL the workflow should start from."
+        },
+        "auto_approve_permissions": {
+          "type": "boolean",
+          "description": "Auto-approve opencode permission prompts during unattended runs (default true)."
+        },
+        "timeout_minutes": {
+          "type": "number",
+          "description": "Abort the run after this many minutes (default 30)."
+        }
+      },
+      "required": [
+        "name",
+        "prompt",
+        "schedule"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workflow_update",
+    "description": "Update a DISABLED agent-created workflow draft (name, prompt, schedule, model, agent, start URL, timeout). User-created or already-enabled workflows cannot be changed here — ask the user to edit them in the Workflows tab. Updating a draft never enables it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Workflow id from workflow_list."
+        },
+        "name": {
+          "type": "string",
+          "description": "Short, meaningful workflow name."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Complete, self-contained instruction for the unattended run."
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "minutes",
+                "hours",
+                "daily",
+                "weekdays",
+                "monthly",
+                "cron",
+                "once"
+              ],
+              "description": "Schedule type."
+            },
+            "every": {
+              "type": "number",
+              "description": "For minutes/hours: interval size."
+            },
+            "time": {
+              "type": "string",
+              "description": "For daily/weekdays/monthly: local time HH:MM."
+            },
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "description": "For weekdays: day numbers 0=Sun … 6=Sat."
+            },
+            "day": {
+              "type": "number",
+              "description": "For monthly: day of month 1–31."
+            },
+            "expression": {
+              "type": "string",
+              "description": "For cron: standard 5-field cron expression."
+            },
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "For once: epoch ms or an ISO date string."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA timezone, e.g. Europe/Berlin."
+        },
+        "model": {
+          "type": "string",
+          "description": "provider/model"
+        },
+        "agent": {
+          "type": "string",
+          "description": "opencode agent name."
+        },
+        "start_url": {
+          "type": "string",
+          "description": "URL the workflow should start from."
+        },
+        "auto_approve_permissions": {
+          "type": "boolean",
+          "description": "Auto-approve permission prompts."
+        },
+        "timeout_minutes": {
+          "type": "number",
+          "description": "Abort the run after this many minutes."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

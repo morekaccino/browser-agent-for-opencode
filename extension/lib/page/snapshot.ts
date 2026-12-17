@@ -6,14 +6,21 @@ import {
   isRendered,
   isSensitiveField,
   implicitRole,
+  isSvgElement,
+  sameOriginFrameDocument,
 } from './dom'
+
+export type SnapshotMode = 'full' | 'roles'
 
 export interface SnapshotResult {
   text: string
   lineCount: number
   refCount: number
   truncated: boolean
+  mode?: SnapshotMode
 }
+
+type LineKind = 'interactive' | 'heading' | 'img' | 'iframe' | 'landmark' | 'structure' | 'text' | 'shadow'
 
 const SKIP_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'BASE', 'TITLE', 'BR', 'WBR',
@@ -24,15 +31,18 @@ const STRUCTURAL_TAGS = new Set([
   'IMG', 'IFRAME', 'VIDEO', 'AUDIO', 'FIGURE', 'TR',
 ])
 
+const LANDMARK_TAGS = new Set(['MAIN', 'NAV', 'HEADER', 'FOOTER', 'ASIDE', 'DIALOG'])
+
 interface RenderLine {
   text: string
   isRef: boolean
+  kind: LineKind
 }
 
 function renderElement(el: Element): RenderLine | null {
   const tag = el.tagName.toLowerCase()
-  if (el instanceof SVGElement) {
-    if (el.tagName.toLowerCase() === 'svg') return { text: 'svg', isRef: false }
+  if (isSvgElement(el)) {
+    if (tag === 'svg') return { text: 'svg', isRef: false, kind: 'structure' }
     return null
   }
 
@@ -57,7 +67,7 @@ function renderElement(el: Element): RenderLine | null {
     if (type === 'checkbox' || type === 'radio') bits.push(`checked=${input.checked}`)
     if (input.disabled) bits.push('[disabled]')
     if (input.readOnly) bits.push('[readonly]')
-    return { text: bits.join(' '), isRef: true }
+    return { text: bits.join(' '), isRef: true, kind: 'interactive' }
   }
 
   if (tag === 'select') {
@@ -66,7 +76,7 @@ function renderElement(el: Element): RenderLine | null {
     const selected = select.selectedOptions[0]
     if (selected) bits.push(`value="${cleanText(selected.textContent ?? selected.value, 40)}"`)
     if (select.disabled) bits.push('[disabled]')
-    return { text: bits.join(' '), isRef: true }
+    return { text: bits.join(' '), isRef: true, kind: 'interactive' }
   }
 
   if (tag === 'textarea') {
@@ -74,40 +84,43 @@ function renderElement(el: Element): RenderLine | null {
     const bits = [`textbox${name ? ` "${name}"` : ''}`, `[ref=${getRef(el)}]`]
     if (ta.value && !isSensitiveField(ta)) bits.push(`value="${cleanText(ta.value, 60)}"`)
     if (ta.disabled) bits.push('[disabled]')
-    return { text: bits.join(' '), isRef: true }
+    return { text: bits.join(' '), isRef: true, kind: 'interactive' }
   }
 
   if (tag === 'a' && el.hasAttribute('href')) {
     const href = el.getAttribute('href') ?? ''
     const shown = href.length > 80 ? href.slice(0, 79) + '…' : href
-    return { text: `link${name ? ` "${name}"` : ''} [ref=${getRef(el)}]${shown ? ` href="${shown}"` : ''}`, isRef: true }
+    return { text: `link${name ? ` "${name}"` : ''} [ref=${getRef(el)}]${shown ? ` href="${shown}"` : ''}`, isRef: true, kind: 'interactive' }
   }
 
   if (interactive) {
     const bits = [`${role ?? tag}${name ? ` "${name}"` : ''}`, `[ref=${getRef(el)}]`]
     if ((el as HTMLElement).isContentEditable) bits.push('[editable]')
-    return { text: bits.join(' '), isRef: true }
+    return { text: bits.join(' '), isRef: true, kind: 'interactive' }
   }
 
   if (role === 'heading') {
     const level = tag.charAt(1)
-    return { text: `heading "${name}" [level=${level}]`, isRef: false }
+    return { text: `heading "${name}" [level=${level}]`, isRef: false, kind: 'heading' }
   }
 
   if (tag === 'img') {
     const alt = el.getAttribute('alt')
-    return alt ? { text: `img "${cleanText(alt, 120)}"`, isRef: false } : null
+    return alt ? { text: `img "${cleanText(alt, 120)}"`, isRef: false, kind: 'img' } : null
   }
 
   if (tag === 'iframe') {
     const src = el.getAttribute('src') ?? ''
     const shown = src.length > 80 ? src.slice(0, 79) + '…' : src
-    return { text: `iframe${name ? ` "${name}"` : ''}${shown ? ` src="${shown}"` : ''}`, isRef: false }
+    const frameDoc = sameOriginFrameDocument(el)
+    const suffix = frameDoc ? ' (same-origin)' : ''
+    return { text: `iframe${name ? ` "${name}"` : ''}${shown ? ` src="${shown}"` : ''}${suffix}`, isRef: false, kind: 'iframe' }
   }
 
   if (STRUCTURAL_TAGS.has(el.tagName)) {
     const label = name ? ` "${name}"` : ''
-    return { text: `${role ?? tag}${label}`, isRef: false }
+    const kind: LineKind = LANDMARK_TAGS.has(el.tagName) || (el.tagName === 'FORM' && name) ? 'landmark' : 'structure'
+    return { text: `${role ?? tag}${label}`, isRef: false, kind }
   }
 
   return null
@@ -121,19 +134,70 @@ function directText(el: Element): string {
   return cleanText(out)
 }
 
-export function buildSnapshot(maxLines = 2500): SnapshotResult {
+/** Interactive elements in snapshot order, each with its stable ref. Used by annotate. */
+export function collectInteractiveRefs(): Array<{ el: Element; ref: string }> {
+  const out: Array<{ el: Element; ref: string }> = []
+  const visit = (el: Element, depth: number): void => {
+    if (depth > 60 || SKIP_TAGS.has(el.tagName)) return
+    if (!isRendered(el)) return
+    let printed: RenderLine | null = null
+    try {
+      printed = renderElement(el)
+    } catch {
+      printed = null
+    }
+    if (printed?.kind === 'interactive') {
+      out.push({ el, ref: getRef(el) })
+      return
+    }
+    if (isInteractive(el) || implicitRole(el) === 'heading' || printed?.text === 'svg') return
+
+    for (const child of Array.from(el.children)) visit(child, depth + 1)
+    if (el.tagName === 'IFRAME') {
+      const frameDoc = sameOriginFrameDocument(el)
+      if (frameDoc?.body) {
+        for (const child of Array.from(frameDoc.body.children)) visit(child, depth + 1)
+      }
+    }
+    const shadow = el.shadowRoot
+    if (shadow) {
+      for (const child of Array.from(shadow.children)) visit(child, depth + 1)
+    }
+  }
+  const root = document.body ?? document.documentElement
+  if (root) visit(root, 0)
+  return out
+}
+
+export function buildSnapshot(options: { mode?: SnapshotMode; maxLines?: number } = {}): SnapshotResult {
+  const mode: SnapshotMode = options.mode === 'roles' ? 'roles' : 'full'
+  const maxLines = options.maxLines ?? 2500
   const lines: string[] = []
   let truncated = false
   let refCount = 0
 
-  const walk = (el: Element, depth: number): void => {
-    if (truncated) return
+  const pushLine = (indent: string, line: RenderLine): void => {
     if (lines.length >= maxLines) {
       truncated = true
       return
     }
+    if (mode === 'roles') {
+      if (line.kind === 'structure') return
+      if (line.kind === 'text') lines.push(`- text: ${line.text}`)
+      else lines.push(`- ${line.text}`)
+    } else {
+      lines.push(`${indent}- ${line.text}`)
+    }
+    if (line.isRef) refCount++
+  }
+
+  const emit = (el: Element, depth: number): void => {
+    if (truncated || depth > 60) return
     if (SKIP_TAGS.has(el.tagName)) return
-    if (depth > 60) return
+    if (lines.length >= maxLines) {
+      truncated = true
+      return
+    }
 
     const rendered = isRendered(el)
     if (!rendered) return
@@ -146,10 +210,7 @@ export function buildSnapshot(maxLines = 2500): SnapshotResult {
     }
 
     const indent = '  '.repeat(Math.min(depth, 40))
-    if (printed) {
-      lines.push(`${indent}- ${printed.text}`)
-      if (printed.isRef) refCount++
-    }
+    if (printed) pushLine(indent, printed)
 
     // Interactive elements and headings already carry their accessible name — skip their subtree.
     if (isInteractive(el) || implicitRole(el) === 'heading') return
@@ -159,26 +220,51 @@ export function buildSnapshot(maxLines = 2500): SnapshotResult {
 
     if (!printed) {
       const text = directText(el)
-      if (text && text.length > 1) {
-        lines.push(`${indent}- "${text}"`)
-      }
+      if (text && text.length > 1) pushLine(indent, { text: `"${text}"`, isRef: false, kind: 'text' })
     }
-
-    if (el.tagName === 'IFRAME') return
+    if (truncated) return
 
     let childCount = 0
     for (const child of Array.from(el.children)) {
       if (childCount > 500) {
-        lines.push(`${'  '.repeat(Math.min(childDepth, 40))}- … (${el.children.length - childCount} more children)`)
+        if (lines.length < maxLines) {
+          lines.push(`${'  '.repeat(Math.min(childDepth, 40))}- … (${el.children.length - childCount} more children)`)
+        } else truncated = true
         break
       }
-      walk(child, childDepth)
+      emit(child, childDepth)
+      if (truncated) return
       childCount++
+    }
+
+    if (el.tagName === 'IFRAME') {
+      const frameDoc = sameOriginFrameDocument(el)
+      if (frameDoc?.body) {
+        const bodyIndent = '  '.repeat(Math.min(childDepth, 40))
+        const bodyText = directText(frameDoc.body)
+        if (bodyText && bodyText.length > 1) {
+          pushLine(bodyIndent, { text: `"${bodyText}"`, isRef: false, kind: 'text' })
+        }
+        for (const child of Array.from(frameDoc.body.children)) {
+          emit(child, childDepth)
+          if (truncated) return
+        }
+      }
+    }
+
+    const shadow = el.shadowRoot
+    if (shadow && shadow.children.length > 0) {
+      const shadowIndent = '  '.repeat(Math.min(childDepth, 40))
+      pushLine(shadowIndent, { text: 'shadow-root (open)', isRef: false, kind: 'shadow' })
+      for (const child of Array.from(shadow.children)) {
+        emit(child, childDepth + 1)
+        if (truncated) return
+      }
     }
   }
 
   const root = document.body ?? document.documentElement
-  if (root) walk(root, 0)
+  if (root) emit(root, 0)
 
-  return { text: lines.join('\n'), lineCount: lines.length, refCount, truncated }
+  return { text: lines.join('\n'), lineCount: lines.length, refCount, truncated, mode }
 }

@@ -3,7 +3,9 @@ import { closeAutomationWindow, markAutomationWindow } from './automation-window
 import { clearAgentActivity, handleRequest } from './handlers'
 import type { BridgeStatus, InboundMessage, OpencodeEndpoint } from './protocol'
 import { bindSessionWindow, forgetWindow, windowForSession } from './routing'
+import { disconnectRemoteCdp, handleRemoteRequest } from './remote/index'
 import { bridgeStatusItem, settings } from './settings'
+import { releaseSessionTabs } from './tab-ownership'
 import { notifyAgentIdle } from './workflows/runner'
 import { getWorkflowSessionPolicy } from './workflows/store'
 
@@ -251,6 +253,13 @@ async function onMessage(raw: string): Promise<void> {
       await syncPairedToken(msg.token)
       await setStatus({ state: 'connected', port, detail: msg.server + discovered })
       if (msg.opencode) void applyOpencodeEndpoint(msg.opencode)
+      if (typeof msg.cdpUrl === 'string') {
+        void settings.remoteCdpUrl.setValue(msg.cdpUrl).catch(() => {})
+      }
+      break
+    }
+    case 'remote-config': {
+      void settings.remoteCdpUrl.setValue(msg.cdpUrl ?? '').catch(() => {})
       break
     }
     case 'opencode-endpoint': {
@@ -284,6 +293,9 @@ async function onMessage(raw: string): Promise<void> {
             // A session that only used non-browser tools has no window; do
             // not clear another window's halo for it.
             if (windowId != null) await clearAgentActivity(windowId)
+            // Tabs the session opened stay open for the user, but stop being
+            // owned by the finished run so other sessions can use them.
+            await releaseSessionTabs(msg.sessionID)
             // Workflow and desktop-app sessions get a dedicated window. Close
             // it when the agent goes idle; side-panel windows are never in
             // this registry, so they are left alone.
@@ -344,19 +356,32 @@ async function handleIncomingRequest(id: string, method: string, params: Record<
   try {
     const sessionID = typeof params.__sessionID === 'string' ? params.__sessionID : undefined
     const policy = sessionID ? await getWorkflowSessionPolicy(sessionID) : null
-    const needsWindow =
-      !method.startsWith('workflows.') && method !== 'ping' && method !== 'downloads.list'
-    const windowId = needsWindow
-      ? await automationWindowFor(sessionID)
-      : sessionID
-        ? await windowForSession(sessionID)
-        : undefined
     const readOnly = policy != null && !policy.allowSubmissions
-    const result = await handleRequest(method, params, { sessionID, windowId, readOnly })
+    const isWorkflow = method.startsWith('workflows.')
+    const remoteCdpUrl = isWorkflow || method === 'ping' ? '' : await settings.remoteCdpUrl.getValue().catch(() => '')
+    const result = remoteCdpUrl
+      ? await handleRemoteRequest(remoteCdpUrl, method, params, { sessionID, readOnly })
+      : await handleLocalRequest(method, params, { sessionID, readOnly })
     send({ type: 'response', id, ok: true, result })
   } catch (error) {
     send({ type: 'response', id, ok: false, error: error instanceof Error ? error.message : String(error) })
   }
+}
+
+async function handleLocalRequest(
+  method: string,
+  params: Record<string, unknown>,
+  context: { sessionID?: string; readOnly: boolean },
+): Promise<unknown> {
+  const { sessionID, readOnly } = context
+  const needsWindow =
+    !method.startsWith('workflows.') && method !== 'ping' && method !== 'downloads.list'
+  const windowId = needsWindow
+    ? await automationWindowFor(sessionID)
+    : sessionID
+      ? await windowForSession(sessionID)
+      : undefined
+  return handleRequest(method, params, { sessionID, windowId, readOnly })
 }
 
 function send(message: unknown): void {
@@ -404,6 +429,9 @@ export function initBridge(): void {
     void settings.opencodeEndpoint.getValue().then((endpoint) => {
       if (endpoint) void applyOpencodeEndpoint(endpoint)
     })
+  })
+  settings.remoteCdpUrl.watch((url) => {
+    if (!url) disconnectRemoteCdp()
   })
   void startBridge()
 }

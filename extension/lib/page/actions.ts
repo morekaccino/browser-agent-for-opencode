@@ -1,8 +1,39 @@
-import { accessibleName, cleanText, describeElement, getRef, resolveTarget, isRendered } from './dom'
+import {
+  accessibleName,
+  cleanText,
+  describeElement,
+  getRef,
+  resolveTarget,
+  isRendered,
+  isHtmlElement,
+  isInput,
+  isTextArea,
+  isSelect,
+  isLabel,
+  isButton,
+  isAnchor,
+  viewOf,
+  collectElements,
+} from './dom'
+import { parseKeyCombo, type ModifierName } from '../key-combo'
 
 function center(el: Element): { x: number; y: number; width: number; height: number } {
   const rect = el.getBoundingClientRect()
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: rect.width, height: rect.height }
+}
+
+function modifierInit(modifiers: ModifierName[] = []): {
+  ctrlKey: boolean
+  metaKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+} {
+  return {
+    ctrlKey: modifiers.includes('Control'),
+    metaKey: modifiers.includes('Meta'),
+    altKey: modifiers.includes('Alt'),
+    shiftKey: modifiers.includes('Shift'),
+  }
 }
 
 function pointerEvent(type: string, el: Element, init: PointerEventInit = {}): PointerEvent {
@@ -10,7 +41,7 @@ function pointerEvent(type: string, el: Element, init: PointerEventInit = {}): P
     bubbles: true,
     cancelable: true,
     composed: true,
-    view: window,
+    view: viewOf(el),
     detail: type === 'pointerdown' || type === 'pointerup' ? 1 : 0,
     pointerId: 1,
     pointerType: 'mouse',
@@ -24,7 +55,7 @@ function mouseEvent(type: string, el: Element, init: MouseEventInit = {}): Mouse
     bubbles: true,
     cancelable: true,
     composed: true,
-    view: window,
+    view: viewOf(el),
     detail: 1,
     button: 0,
     buttons: type === 'mousedown' ? 1 : 0,
@@ -43,8 +74,8 @@ function actionableTarget(el: Element): Element {
 }
 
 function isFormSubmitControl(el: Element): boolean {
-  if (el instanceof HTMLInputElement) return el.type === 'submit' || el.type === 'image'
-  if (el instanceof HTMLButtonElement) {
+  if (isInput(el)) return el.type === 'submit' || el.type === 'image'
+  if (isButton(el)) {
     const type = (el.getAttribute('type') ?? 'submit').toLowerCase()
     return type === 'submit' && !!el.form
   }
@@ -54,14 +85,14 @@ function isFormSubmitControl(el: Element): boolean {
 function guardReadOnlyClick(el: Element): void {
   const target = actionableTarget(el)
   const visibleValue =
-    target instanceof HTMLInputElement && /^(?:button|submit|reset|image)$/.test(target.type)
+    isInput(target) && /^(?:button|submit|reset|image)$/.test(target.type)
       ? target.value
       : ''
   const name = cleanText(accessibleName(target) || visibleValue || target.textContent, 160)
   const blocked =
     isFormSubmitControl(target) ||
     WRITE_ACTION.test(name) ||
-    (target instanceof HTMLAnchorElement &&
+    (isAnchor(target) &&
       (target.hasAttribute('download') ||
         /^\s*(?:javascript|mailto|tel|sms):/i.test(target.getAttribute('href') ?? '')))
   if (blocked) {
@@ -72,11 +103,11 @@ function guardReadOnlyClick(el: Element): void {
   }
 }
 
-export function clickElement(el: Element, options: { readOnly?: boolean } = {}): string {
+export function clickElement(el: Element, options: { readOnly?: boolean; modifiers?: ModifierName[] } = {}): string {
   if (options.readOnly) guardReadOnlyClick(el)
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior })
   const { x, y } = center(el)
-  const opts = { clientX: x, clientY: y }
+  const opts = { clientX: x, clientY: y, ...modifierInit(options.modifiers) }
   el.dispatchEvent(pointerEvent('pointerover', el, opts))
   el.dispatchEvent(pointerEvent('pointerenter', el, { ...opts, bubbles: false }))
   el.dispatchEvent(mouseEvent('mouseover', el, opts))
@@ -85,7 +116,7 @@ export function clickElement(el: Element, options: { readOnly?: boolean } = {}):
   el.dispatchEvent(mouseEvent('mousemove', el, opts))
   el.dispatchEvent(pointerEvent('pointerdown', el, opts))
   el.dispatchEvent(mouseEvent('mousedown', el, opts))
-  if (el instanceof HTMLElement) el.focus({ preventScroll: true })
+  if (isHtmlElement(el)) el.focus({ preventScroll: true })
   el.dispatchEvent(pointerEvent('pointerup', el, opts))
   el.dispatchEvent(mouseEvent('mouseup', el, opts))
   el.dispatchEvent(mouseEvent('click', el, opts))
@@ -117,9 +148,9 @@ export function hoverElement(el: Element): string {
 
 export function focusElement(el: Element): string {
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior })
-  if (!(el instanceof HTMLElement)) throw new Error(`cannot focus ${describeElement(el)}`)
+  if (!isHtmlElement(el)) throw new Error(`cannot focus ${describeElement(el)}`)
   el.focus({ preventScroll: true })
-  if (document.activeElement !== el && !el.isContentEditable) {
+  if (el.ownerDocument.activeElement !== el && !el.isContentEditable) {
     throw new Error(`cannot focus ${describeElement(el)}; click it first or use x,y coordinates`)
   }
   return `${describeElement(el)} [ref=${getRef(el)}]`
@@ -140,6 +171,10 @@ const KEY_CODES: Record<string, { code: string; keyCode: number }> = {
   PageUp: { code: 'PageUp', keyCode: 33 },
   PageDown: { code: 'PageDown', keyCode: 34 },
   ' ': { code: 'Space', keyCode: 32 },
+  Control: { code: 'ControlLeft', keyCode: 17 },
+  Shift: { code: 'ShiftLeft', keyCode: 16 },
+  Alt: { code: 'AltLeft', keyCode: 18 },
+  Meta: { code: 'MetaLeft', keyCode: 91 },
 }
 
 function keyInfo(key: string): { code: string; keyCode: number; printable: boolean } {
@@ -155,15 +190,15 @@ function keyInfo(key: string): { code: string; keyCode: number; printable: boole
 }
 
 function isTextEntry(el: Element | null): boolean {
-  if (el instanceof HTMLInputElement) {
+  if (isInput(el)) {
     return !el.disabled && !el.readOnly && !/^(?:button|submit|reset|checkbox|radio|file|range|color|hidden)$/.test(el.type)
   }
-  if (el instanceof HTMLTextAreaElement) return !el.disabled && !el.readOnly
-  return el instanceof HTMLElement && el.isContentEditable
+  if (isTextArea(el)) return !el.disabled && !el.readOnly
+  return isHtmlElement(el) && el.isContentEditable
 }
 
 function insertAtCaret(el: Element | null, text: string): boolean {
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isInput(el) || isTextArea(el)) {
     if (!isTextEntry(el)) return false
     const start = el.selectionStart ?? el.value.length
     const end = el.selectionEnd ?? start
@@ -178,10 +213,10 @@ function insertAtCaret(el: Element | null, text: string): boolean {
     el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: text, inputType: 'insertText' }))
     return true
   }
-  if (el instanceof HTMLElement && el.isContentEditable) {
+  if (isHtmlElement(el) && el.isContentEditable) {
     el.focus({ preventScroll: true })
     try {
-      return document.execCommand('insertText', false, text)
+      return el.ownerDocument.execCommand('insertText', false, text)
     } catch {
       return false
     }
@@ -190,7 +225,7 @@ function insertAtCaret(el: Element | null, text: string): boolean {
 }
 
 function deleteAtCaret(el: Element | null, backwards: boolean): boolean {
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isInput(el) || isTextArea(el)) {
     if (!isTextEntry(el)) return false
     const start = el.selectionStart ?? el.value.length
     const end = el.selectionEnd ?? start
@@ -206,10 +241,10 @@ function deleteAtCaret(el: Element | null, backwards: boolean): boolean {
     el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContent' }))
     return true
   }
-  if (el instanceof HTMLElement && el.isContentEditable) {
+  if (isHtmlElement(el) && el.isContentEditable) {
     el.focus({ preventScroll: true })
     try {
-      return document.execCommand(backwards ? 'delete' : 'forwardDelete')
+      return el.ownerDocument.execCommand(backwards ? 'delete' : 'forwardDelete')
     } catch {
       return false
     }
@@ -217,23 +252,26 @@ function deleteAtCaret(el: Element | null, backwards: boolean): boolean {
   return false
 }
 
-function focusNext(current: Element | null): HTMLElement | null {
-  const items = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]',
-    ),
-  ).filter((el) => {
-    if (!isRendered(el)) return false
-    if (el instanceof HTMLInputElement || el instanceof HTMLButtonElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
-      if (el.disabled) return false
+function focusNext(current: Element | null): Element | null {
+  const doc = current?.ownerDocument ?? document
+  const items = collectElements(doc.body ?? doc.documentElement).filter((el) => {
+    const tag = el.tagName
+    if (!(tag === 'A' || tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA')) {
+      if (!el.hasAttribute('tabindex') && (el as HTMLElement).isContentEditable !== true) return false
     }
-    return el.tabIndex >= 0 || el.isContentEditable
+    if (tag === 'A' && !el.hasAttribute('href')) return false
+    if (!isRendered(el)) return false
+    if (isInput(el) || isButton(el) || isSelect(el) || isTextArea(el)) {
+      if ((el as HTMLInputElement | HTMLButtonElement | HTMLSelectElement).disabled) return false
+    }
+    return (el as HTMLElement).tabIndex >= 0 || (el as HTMLElement).isContentEditable === true
   })
   if (items.length === 0) return null
-  const index = current instanceof HTMLElement ? items.indexOf(current) : -1
+  const index = current ? items.indexOf(current) : -1
   const next = items[index + 1] ?? items[0]
-  next?.focus({ preventScroll: false })
-  return next ?? null
+  if (!isHtmlElement(next)) return null
+  next.focus({ preventScroll: false })
+  return next
 }
 
 function scrollForPressedKey(key: string): string | null {
@@ -269,11 +307,12 @@ function scrollForPressedKey(key: string): string | null {
 }
 
 /** Debugger-free key handling. It implements the common default actions itself. */
-export function pressKey(el: Element | null, rawKey: string): string {
-  const key = rawKey === 'Space' || rawKey === 'Spacebar' ? ' ' : rawKey
+export function pressKey(el: Element | null, rawKey: string, rawModifiers?: unknown): string {
+  const combo = parseKeyCombo(rawKey, rawModifiers)
+  const { key, modifiers } = combo
   const targetEl =
-    el instanceof HTMLElement ? el : document.activeElement instanceof HTMLElement ? document.activeElement : null
-  if (el instanceof HTMLElement) el.focus({ preventScroll: true })
+    isHtmlElement(el) ? el : isHtmlElement(el?.ownerDocument.activeElement) ? el!.ownerDocument.activeElement : null
+  if (isHtmlElement(el)) el.focus({ preventScroll: true })
   const target: EventTarget = targetEl ?? document.body
   const info = keyInfo(key)
   const init: KeyboardEventInit = {
@@ -285,10 +324,20 @@ export function pressKey(el: Element | null, rawKey: string): string {
     cancelable: true,
     composed: true,
     view: window,
+    ...modifierInit(modifiers),
   }
   const notCancelled = target.dispatchEvent(new KeyboardEvent('keydown', init))
   if (info.printable || key === 'Enter') target.dispatchEvent(new KeyboardEvent('keypress', init))
   target.dispatchEvent(new KeyboardEvent('keyup', init))
+
+  if (modifiers.length > 0) {
+    // Synthetic events cannot trigger browser shortcuts; keep the page's own
+    // keydown handlers working and report that real=true reaches native ones.
+    return `pressed "${combo.label}"${targetEl ? ` on ${describeElement(targetEl)}` : ''}${
+      notCancelled ? '' : ' (default prevented by the page)'
+    }`
+  }
+
   let message = `pressed "${key}"${targetEl ? ` on ${describeElement(targetEl)}` : ''}`
   if (!notCancelled) return `${message} (default prevented by the page)`
 
@@ -298,7 +347,7 @@ export function pressKey(el: Element | null, rawKey: string): string {
   }
 
   if (key === 'Enter') {
-    if (targetEl && (targetEl.isContentEditable || targetEl instanceof HTMLTextAreaElement)) {
+    if (targetEl && (targetEl.isContentEditable || isTextArea(targetEl))) {
       return `${message}. ${insertAtCaret(targetEl, '\n') ? 'inserted a line break' : 'could not insert a line break'}`
     }
     const action = targetEl ? nearestActionable(targetEl) : null
@@ -313,12 +362,12 @@ export function pressKey(el: Element | null, rawKey: string): string {
       return `${message}. ${insertAtCaret(targetEl, ' ') ? 'inserted a space' : 'could not insert a space'}`
     }
     const action =
-      targetEl instanceof HTMLInputElement && (targetEl.type === 'checkbox' || targetEl.type === 'radio')
+      isInput(targetEl) && (targetEl.type === 'checkbox' || targetEl.type === 'radio')
         ? targetEl
         : targetEl
           ? nearestActionable(targetEl)
           : null
-    if (action instanceof HTMLInputElement && (action.type === 'checkbox' || action.type === 'radio')) {
+    if (isInput(action) && (action.type === 'checkbox' || action.type === 'radio')) {
       action.checked = action.type === 'radio' ? true : !action.checked
       action.dispatchEvent(new Event('input', { bubbles: true }))
       action.dispatchEvent(new Event('change', { bubbles: true }))
@@ -340,14 +389,15 @@ export function pressKey(el: Element | null, rawKey: string): string {
 
   const scrolled = scrollForPressedKey(key)
   if (scrolled) {
-    const editable = targetEl instanceof HTMLInputElement || targetEl instanceof HTMLTextAreaElement || targetEl instanceof HTMLSelectElement || !!targetEl?.isContentEditable
+    const editable = isInput(targetEl) || isTextArea(targetEl) || isSelect(targetEl) || !!targetEl?.isContentEditable
     if (!editable) return `${message}. ${scrolled}`
   }
   return message
 }
 
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  const view = viewOf(el)
+  const proto = isTextArea(el) ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype
   const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
   if (setter) setter.call(el, value)
   else el.value = value
@@ -356,11 +406,11 @@ function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
 export function typeIntoElement(el: Element, text: string, opts: { clear?: boolean; submit?: boolean } = {}): string {
   const clear = opts.clear !== false
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior })
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isInput(el) || isTextArea(el)) {
     el.focus({ preventScroll: true })
-    if (el.type === 'file') throw new Error('cannot type into a file input (browser security)')
+    if (isInput(el) && el.type === 'file') throw new Error('cannot type into a file input (browser security)')
     const next = clear ? text : el.value + text
-    if (clear && el.select) {
+    if (clear && isInput(el) && el.select) {
       try {
         el.select()
       } catch {
@@ -370,18 +420,19 @@ export function typeIntoElement(el: Element, text: string, opts: { clear?: boole
     setNativeValue(el, next)
     el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: text, inputType: 'insertText' }))
     el.dispatchEvent(new Event('change', { bubbles: true }))
-  } else if (el instanceof HTMLElement && el.isContentEditable) {
+  } else if (isHtmlElement(el) && el.isContentEditable) {
     el.focus({ preventScroll: true })
+    const doc = el.ownerDocument
     if (clear) {
-      const range = document.createRange()
+      const range = doc.createRange()
       range.selectNodeContents(el)
-      const sel = window.getSelection()
+      const sel = doc.getSelection()
       sel?.removeAllRanges()
       sel?.addRange(range)
     }
     let inserted = false
     try {
-      inserted = document.execCommand('insertText', false, text)
+      inserted = doc.execCommand('insertText', false, text)
     } catch {
       inserted = false
     }
@@ -432,14 +483,18 @@ export function scrollPage(opts: { direction?: string; amount?: number; ref?: st
 }
 
 export function selectOption(el: Element, opts: { value?: string; label?: string }): string {
-  if (!(el instanceof HTMLSelectElement)) throw new Error(`cannot select option on ${describeElement(el)}: not a <select>`)
-  const option = opts.value != null
-    ? Array.from(el.options).find((o) => o.value === opts.value)
-    : opts.label != null
-      ? Array.from(el.options).find((o) => cleanText(o.textContent, 200).toLowerCase() === opts.label!.toLowerCase())
-      : undefined
+  if (!isSelect(el)) throw new Error(`cannot select option on ${describeElement(el)}: not a <select>`)
+  const option =
+    opts.value != null
+      ? Array.from(el.options).find((o) => o.value === opts.value)
+      : opts.label != null
+        ? Array.from(el.options).find((o) => cleanText(o.textContent, 200).toLowerCase() === opts.label!.toLowerCase())
+        : undefined
   if (!option) {
-    const available = Array.from(el.options).slice(0, 20).map((o) => `${JSON.stringify(o.value)} (${cleanText(o.textContent, 40)})`).join(', ')
+    const available = Array.from(el.options)
+      .slice(0, 20)
+      .map((o) => `${JSON.stringify(o.value)} (${cleanText(o.textContent, 40)})`)
+      .join(', ')
     throw new Error(`option not found in ${describeElement(el)}. Available: ${available}`)
   }
   el.focus({ preventScroll: true })

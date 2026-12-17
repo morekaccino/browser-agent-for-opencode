@@ -46,6 +46,14 @@ export interface WelcomeMessage {
   /** Present for extension connections; lets the panel auto-pair without pasting a token. */
   token?: string
   opencode?: OpencodeEndpoint
+  /** Optional remote Chrome DevTools endpoint configured in browser-bridge.json. */
+  cdpUrl?: string
+}
+
+/** Sent when the plugin's remote CDP URL changes (browser-bridge.json watch). */
+export interface RemoteConfigMessage {
+  type: 'remote-config'
+  cdpUrl: string
 }
 
 /** Sent when the opencode service URL/password appears or changes. */
@@ -92,6 +100,7 @@ export interface ResponseMessage {
 export type InboundMessage =
   | WelcomeMessage
   | OpencodeEndpointMessage
+  | RemoteConfigMessage
   | ErrorMessage
   | RequestMessage
   | PongMessage

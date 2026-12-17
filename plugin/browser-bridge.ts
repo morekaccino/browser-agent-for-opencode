@@ -13,8 +13,10 @@ import { randomUUID } from "node:crypto"
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -55,9 +57,13 @@ const state = {
   boundPort: BASE_PORT,
   token: "",
   requireToken: false,
+  /** Optional remote Chrome DevTools endpoint (browser-bridge.json cdpUrl). */
+  cdpUrl: "",
   /** Extension IDs allowed to auto-pair without a token. First pair is remembered. */
   allowedExtensionIds: new Set<string>(),
   activeSessions: new Set<string>(),
+  /** Registered tools for MCP producer tool calls (filled in setup). */
+  tools: null as Map<string, any> | null,
   disposed: false,
 }
 
@@ -97,11 +103,18 @@ function bridgeLog(message: string): void {
 
 const CONFIG_PATH = join(configDir(), "browser-bridge.json")
 
-function loadConfig(): { token: string; port?: number; requireToken: boolean } {
+function normalizeCdpUrl(value: unknown): string {
+  if (typeof value !== "string") return ""
+  const url = value.trim()
+  return url.length > 0 && url.length <= 500 ? url : ""
+}
+
+function loadConfig(): { token: string; port?: number; requireToken: boolean; cdpUrl: string } {
   try {
     const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8"))
     if (typeof parsed?.token === "string" && parsed.token) {
       state.requireToken = parsed.requireToken === true
+      state.cdpUrl = normalizeCdpUrl(parsed.cdpUrl ?? parsed.cdp_url)
       state.allowedExtensionIds = new Set(
         Array.isArray(parsed.allowedExtensionIds)
           ? parsed.allowedExtensionIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
@@ -111,16 +124,18 @@ function loadConfig(): { token: string; port?: number; requireToken: boolean } {
         token: parsed.token,
         port: typeof parsed.port === "number" ? parsed.port : undefined,
         requireToken: state.requireToken,
+        cdpUrl: state.cdpUrl,
       }
     }
   } catch {
     /* missing or invalid */
   }
   state.requireToken = false
+  state.cdpUrl = ""
   state.allowedExtensionIds = new Set()
   const token = randomUUID()
   saveConfig(token, undefined)
-  return { token, requireToken: false }
+  return { token, requireToken: false, cdpUrl: "" }
 }
 
 function saveConfig(token: string, port: number | undefined): void {
@@ -130,6 +145,7 @@ function saveConfig(token: string, port: number | undefined): void {
         token,
         port: port ?? null,
         requireToken: state.requireToken,
+        ...(state.cdpUrl ? { cdpUrl: state.cdpUrl } : {}),
         allowedExtensionIds: Array.from(state.allowedExtensionIds),
       },
       null,
@@ -171,6 +187,24 @@ function readServiceInfo(): Record<string, unknown> | null {
 
 function ok(message: string): { content: string } {
   return { content: message }
+}
+
+/** Re-read cdpUrl from browser-bridge.json; broadcast to extensions when it changes. */
+function refreshRemoteConfig(): void {
+  try {
+    const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8"))
+    const next = normalizeCdpUrl(parsed?.cdpUrl ?? parsed?.cdp_url)
+    if (next === state.cdpUrl) return
+    state.cdpUrl = next
+    for (const socket of state.extensions) {
+      try {
+        socket.send(JSON.stringify({ type: "remote-config", cdpUrl: next }))
+      } catch {}
+    }
+    bridgeLog(`[browser-bridge] remote cdpUrl=${next || "(local Chrome)"}`)
+  } catch {
+    /* config unavailable */
+  }
 }
 
 async function bridgeCall(
@@ -319,6 +353,39 @@ function handleExtensionRequestForwarding(socket: any, raw: string): void {
   }
 }
 
+/**
+ * MCP shims and other producers run tools through the live plugin instance so
+ * they get the same helpers (screenshot/PDF files, helper loading, browser_js)
+ * as opencode itself. Auth is the producer token, same as tool forwarding.
+ */
+export async function handleProducerToolCall(
+  socket: any,
+  msg: any,
+  tools: Map<string, any> | null = state.tools,
+): Promise<void> {
+  const id = typeof msg?.id === "string" ? msg.id : String(msg?.id ?? "")
+  const reply = (payload: Record<string, unknown>) => {
+    try {
+      socket.send(JSON.stringify({ type: "tool-response", id, ...payload }))
+    } catch {
+      /* producer gone */
+    }
+  }
+  try {
+    if (!tools) throw new Error("browser bridge tools are not ready yet — retry in a moment")
+    const name = typeof msg?.name === "string" ? msg.name : ""
+    const entry = tools.get(name)
+    if (!entry) throw new Error(`unknown tool: ${name}`)
+    const args = msg?.arguments && typeof msg.arguments === "object" && !Array.isArray(msg.arguments) ? msg.arguments : {}
+    const sessionID = typeof msg?.sessionID === "string" && msg.sessionID ? msg.sessionID : undefined
+    const result = await entry.execute(args, sessionID ? { sessionID } : {})
+    const content = typeof result?.content === "string" ? result.content : JSON.stringify(result ?? null)
+    reply({ ok: true, result: { content } })
+  } catch (error) {
+    reply({ ok: false, error: error instanceof Error ? error.message : String(error) })
+  }
+}
+
 function startServer(token: string, port: number = BASE_PORT, infoFn?: () => Record<string, unknown> | null): any {
   if (typeof Bun === "undefined") {
     bridgeLog("[browser-bridge] Bun.serve is unavailable — the browser bridge needs the opencode CLI (Bun) runtime")
@@ -400,6 +467,7 @@ function startServer(token: string, port: number = BASE_PORT, infoFn?: () => Rec
                   server: "opencode-browser-bridge",
                   relay: false,
                   ...(role === "extension" ? { token: state.token } : {}),
+                  ...(role === "extension" && state.cdpUrl ? { cdpUrl: state.cdpUrl } : {}),
                   ...(opencode ? { opencode } : {}),
                 }),
               )
@@ -420,6 +488,7 @@ function startServer(token: string, port: number = BASE_PORT, infoFn?: () => Rec
             else if (msg?.type === "ping") ws.send(JSON.stringify({ type: "pong" }))
           } else if (ws.data.role === "producer") {
             if (msg?.type === "request") handleExtensionRequestForwarding(ws, text)
+            else if (msg?.type === "tool") void handleProducerToolCall(ws, msg)
             else if (msg?.type === "agent-state" && state.extension) {
               try {
                 state.extension.send(JSON.stringify({ type: "agent-state", state: msg.state, sessionID: msg.sessionID }))
@@ -582,6 +651,15 @@ const coordinateArgs = {
   x: num("Viewport X coordinate (CSS px). Use for elements inside cross-origin iframes, e.g. from the [iframes] section of browser_snapshot."),
   y: num("Viewport Y coordinate (CSS px). Pairs with x; sends a real mouse event through the browser input pipeline."),
 }
+const modifierNames = ["Alt", "Control", "Meta", "Shift"]
+const modifiersArg = () => ({
+  type: "array",
+  items: { type: "string", enum: modifierNames },
+  description: 'Modifier keys held during the action, e.g. ["Control"] or ["Shift","Alt"].',
+})
+const dialogPolicyArg = () => pick(["accept", "dismiss"], "How to answer alert/confirm/prompt dialogs opened by this action (default dismiss).")
+const dialogTextArg = () => str("Text returned by prompt() when dialog_policy=accept (optional).")
+const helpersDir = ".opencode/browser-helpers"
 const scheduleArg = obj(
   {
     kind: pick(["minutes", "hours", "daily", "weekdays", "monthly", "cron", "once"], "Schedule type."),
@@ -595,16 +673,38 @@ const scheduleArg = obj(
   ["kind"],
 )
 
-function makeTools(ctx: any) {
+async function sessionDirectory(ctx: any, context: any): Promise<string> {
+  let directory: string | undefined = ctx?.location?.directory
+  if (context?.sessionID) {
+    try {
+      const session = await ctx.session.get({ sessionID: context.sessionID })
+      directory = session?.location?.directory ?? directory
+    } catch {
+      /* fall back to the plugin location */
+    }
+  }
+  return directory ?? tmpdir()
+}
+
+function helperName(raw: unknown): string {
+  const name = String(raw ?? "").trim().replace(/\.js$/i, "")
+  if (!name || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) {
+    throw new Error(`helper must be a file name like extract_prices (letters, digits, _ and - only)`)
+  }
+  return name
+}
+
+export function makeTools(ctx: any, call: typeof bridgeCall = bridgeCall) {
   return [
     {
       name: "browser_tabs",
       description:
-        "List, open, close, or activate browser tabs. Use this to see what is open, then pass tab_id to other browser_* tools to target a specific tab. " +
-        "Only tabs in this session's Chrome window are listed; other windows are separate contexts and are never touched.",
+        "List, open, close, activate, or release browser tabs. Use this to see what is open, then pass tab_id to other browser_* tools to target a specific tab. " +
+        "Only tabs in this session's Chrome window are listed; other windows are separate contexts and are never touched. " +
+        "Tabs opened with action=new are owned by this session until action=release, the run goes idle, or the tab closes; other opencode sessions cannot steer them meanwhile.",
       input: obj(
         {
-          action: pick(["list", "new", "close", "activate"], "Operation to perform."),
+          action: pick(["list", "new", "close", "activate", "release"], "Operation to perform. release gives up ownership of tabs opened by this session (tab_id for one, omit for all); they stay open."),
           url: str("URL for action=new."),
           active: bool("For action=new: open the tab in the foreground (default true). Use false for unattended work."),
           tab_id: tabArg,
@@ -612,7 +712,7 @@ function makeTools(ctx: any) {
         ["action"],
       ),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("tabs." + args.action, args, DEFAULT_TIMEOUT, context?.signal)
+        const result = await call("tabs." + args.action, args, DEFAULT_TIMEOUT, context?.signal)
         return ok(String(result))
       },
     },
@@ -622,15 +722,18 @@ function makeTools(ctx: any) {
       description:
         "Get a text snapshot of a page: URL, title, recent console messages and an indented tree of visible elements. " +
         "Interactive elements are labelled with [ref=eN] — use those refs for browser_click, browser_type, etc. " +
+        "Open shadow roots and same-origin iframe content are included; cross-origin iframe content needs include_iframes=true. " +
         "Always take a snapshot before acting, and take a fresh one after navigation or big DOM changes (refs can go stale). " +
+        'Use mode="roles" for a compact flat role list (fewer tokens) or mode="diff" to see only what changed since the previous snapshot of this tab. ' +
         "Pass include_iframes=true to also read cross-origin iframe contents; that path briefly attaches Chrome's debugger.",
       input: obj({
         tab_id: tabArg,
+        mode: pick(["full", "roles", "diff"], "Output format (default full): full = indented tree; roles = flat compact role list; diff = only changed lines since the previous snapshot."),
         include_console: bool("Include recent console entries (default true)."),
         include_iframes: bool("Also scan iframe contents (briefly shows the debugging banner; default false)."),
       }),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("snapshot", args, 60_000, context?.signal)
+        const result = await call("snapshot", args, 60_000, context?.signal)
         return ok(String(result))
       },
     },
@@ -647,7 +750,7 @@ function makeTools(ctx: any) {
         ["url"],
       ),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("navigate", args, 45_000, context?.signal)
+        const result = await call("navigate", args, 45_000, context?.signal)
         return ok(String(result))
       },
     },
@@ -657,10 +760,17 @@ function makeTools(ctx: any) {
       description:
         "Click an element. Prefer the [ref=eN] from the latest browser_snapshot; selector or text also work. " +
         "Clicking may navigate or change the page — take a fresh snapshot afterwards. " +
-        "Passing x,y for iframe input briefly attaches Chrome's debugger.",
-      input: obj({ ...targetArgs, ...coordinateArgs }),
+        "Passing x,y, modifiers, or coordinate input briefly attaches Chrome's debugger (real mouse events work inside iframes). " +
+        "alert/confirm/prompt dialogs opened by the click are auto-answered per dialog_policy and reported; default dismiss.",
+      input: obj({
+        ...targetArgs,
+        ...coordinateArgs,
+        modifiers: modifiersArg(),
+        dialog_policy: dialogPolicyArg(),
+        dialog_text: dialogTextArg(),
+      }),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("click", args, DEFAULT_TIMEOUT, context?.signal)
+        const result = await call("click", args, DEFAULT_TIMEOUT, context?.signal)
         return ok(String(result))
       },
     },
@@ -681,11 +791,13 @@ function makeTools(ctx: any) {
           text: str("Text to type."),
           clear: bool("Replace existing content (default true)."),
           submit: bool("Submit the form after typing."),
+          dialog_policy: dialogPolicyArg(),
+          dialog_text: dialogTextArg(),
         },
         ["text"],
       ),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("type", args, DEFAULT_TIMEOUT, context?.signal)
+        const result = await call("type", args, DEFAULT_TIMEOUT, context?.signal)
         return ok(String(result))
       },
     },
@@ -693,20 +805,24 @@ function makeTools(ctx: any) {
     {
       name: "browser_press",
       description:
-        "Press a keyboard key (Enter, Tab, Escape, ArrowDown, PageDown, a letter…) optionally focused on an element. " +
-        "By default this uses page events and is debugger-free; set real=true for a true OS-level key event, " +
-        "which briefly attaches Chrome's debugger (a yellow banner may appear).",
+        'Press a keyboard key (Enter, Tab, Escape, ArrowDown, PageDown, a letter…) optionally focused on an element. ' +
+        'Modifier combos work either as key: "Control+A", modifiers: ["Control","Shift"], or both. ' +
+        "Plain keys use page events and are debugger-free; modifiers, real=true, or x,y use a true OS-level key event " +
+        "through Chrome's debugger (briefly shows the debugging banner). Dialogs opened by the key obey dialog_policy.",
       input: obj(
         {
-          key: str("Key name, e.g. Enter, Tab, Escape, ArrowUp, a."),
+          key: str('Key name or combo, e.g. Enter, Tab, Escape, ArrowUp, a, "Control+A".'),
+          modifiers: modifiersArg(),
           real: bool("Use Chrome's debugger for a true OS-level key event (briefly shows the debugging banner). Default false."),
           ...targetArgs,
           ...coordinateArgs,
+          dialog_policy: dialogPolicyArg(),
+          dialog_text: dialogTextArg(),
         },
         ["key"],
       ),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("press", args, DEFAULT_TIMEOUT, context?.signal)
+        const result = await call("press", args, DEFAULT_TIMEOUT, context?.signal)
         return ok(String(result))
       },
     },
@@ -723,7 +839,7 @@ function makeTools(ctx: any) {
         tab_id: tabArg,
       }),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("scroll", args, DEFAULT_TIMEOUT, context?.signal)
+        const result = await call("scroll", args, DEFAULT_TIMEOUT, context?.signal)
         return ok(String(result))
       },
     },
@@ -735,9 +851,11 @@ function makeTools(ctx: any) {
         ...targetArgs,
         value: str("Option value attribute."),
         label: str("Visible option text."),
+        dialog_policy: dialogPolicyArg(),
+        dialog_text: dialogTextArg(),
       }),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("select", args, DEFAULT_TIMEOUT, context?.signal)
+        const result = await call("select", args, DEFAULT_TIMEOUT, context?.signal)
         return ok(String(result))
       },
     },
@@ -754,7 +872,7 @@ function makeTools(ctx: any) {
         real: bool("Use Chrome's debugger for a real pointer move (briefly shows the debugging banner). Default false."),
       }),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("hover", args, DEFAULT_TIMEOUT, context?.signal)
+        const result = await call("hover", args, DEFAULT_TIMEOUT, context?.signal)
         return ok(String(result))
       },
     },
@@ -771,7 +889,7 @@ function makeTools(ctx: any) {
       }),
       async execute(args: any, context: any) {
         const timeout = Math.min(Math.max(args.timeout_ms ?? 10_000, 500), 60_000)
-        const result = await bridgeCall("wait_for", args, timeout + 15_000, context?.signal)
+        const result = await call("wait_for", args, timeout + 15_000, context?.signal)
         return ok(String(result))
       },
     },
@@ -792,7 +910,7 @@ function makeTools(ctx: any) {
         ["paths"],
       ),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("upload", args, 60_000, context?.signal)
+        const result = await call("upload", args, 60_000, context?.signal)
         return ok(String(result))
       },
     },
@@ -805,7 +923,7 @@ function makeTools(ctx: any) {
         limit: num("How many recent downloads to list (default 10, max 50)."),
       }),
       async execute(args: any, context: any) {
-        const result = await bridgeCall("downloads.list", args, 30_000, context?.signal)
+        const result = await call("downloads.list", args, 30_000, context?.signal)
         return ok(String(result))
       },
     },
@@ -828,14 +946,14 @@ function makeTools(ctx: any) {
       async execute(args: any, context: any) {
         if (args.action === "exec") {
           if (!args.expression) throw new Error("expression is required for action=exec")
-          const result = await bridgeCall("console.exec", args, 60_000, context?.signal)
+          const result = await call("console.exec", args, 60_000, context?.signal)
           return ok(String(result))
         }
         if (args.action === "clear") {
-          const result = await bridgeCall("console.clear", args, DEFAULT_TIMEOUT, context?.signal)
+          const result = await call("console.clear", args, DEFAULT_TIMEOUT, context?.signal)
           return ok(String(result))
         }
-        const result = await bridgeCall("console.read", args, 60_000, context?.signal)
+        const result = await call("console.read", args, 60_000, context?.signal)
         return ok(String(result))
       },
     },
@@ -846,39 +964,252 @@ function makeTools(ctx: any) {
         "Capture a PNG screenshot of a tab and save it to disk inside the session's project directory " +
         "(.opencode-screenshots/ — so no external-directory permission prompts are triggered), returning the file path. " +
         "Use it when visual layout matters (charts, images, broken styling) — combine with browser_snapshot for full understanding. " +
+        "Pass annotate=true to overlay each interactive element's ref label (set-of-marks) so you can click by ref from the image. " +
         "Viewport screenshots use Chrome's normal capture API and do not attach the debugger. " +
         "With full_page=true (default false) the whole scrollable page is captured and the debugger briefly attaches (a yellow banner may appear).",
       input: obj({
         tab_id: tabArg,
         full_page: bool("Capture the full scrollable page instead of the viewport (attaches the debugger briefly)."),
+        annotate: bool("Overlay ref labels on interactive elements before capturing (set-of-marks); the labelled elements are listed in the result."),
       }),
       async execute(args: any, context: any) {
         if (context?.sessionID) state.activeSessions.add(context.sessionID)
-        const raw = await bridgeCall("screenshot", args, 60_000, context?.signal)
-        const shot = raw as { base64: string; mime: string; tab: { id: number; title: string; url: string } }
+        const raw = await call("screenshot", args, 60_000, context?.signal)
+        const shot = raw as {
+          base64: string
+          mime: string
+          tab: { id: number; title: string; url: string }
+          annotation?: string
+          annotationError?: string
+        }
         if (!shot?.base64) return ok("screenshot failed: empty result")
         try {
-          let directory: string | undefined = ctx?.location?.directory
-          if (context?.sessionID) {
-            try {
-              const session = await ctx.session.get({ sessionID: context.sessionID })
-              directory = session?.location?.directory ?? directory
-            } catch {
-              /* fall back to the plugin location */
-            }
-          }
-          const shotDir = join(directory ?? tmpdir(), ".opencode-screenshots")
+          const shotDir = join(await sessionDirectory(ctx, context), ".opencode-screenshots")
           mkdirSync(shotDir, { recursive: true })
           const file = join(shotDir, `tab${shot.tab?.id ?? "x"}-${Date.now()}.png`)
           writeFileSync(file, Buffer.from(shot.base64, "base64"))
           return ok(
             `Screenshot saved: ${file}\n` +
               `tab ${shot.tab?.id}: ${shot.tab?.title ?? ""} — ${shot.tab?.url ?? ""}\n` +
+              (shot.annotation ? `${shot.annotation}\n` : "") +
+              (shot.annotationError ? `(${shot.annotationError})\n` : "") +
               `Use the read tool on that path to view the image.`,
           )
         } catch (error) {
           return ok(`screenshot captured but could not be saved: ${error instanceof Error ? error.message : String(error)}`)
         }
+      },
+    },
+
+    {
+      name: "browser_find",
+      description:
+        "Find visible elements by text and/or role without dumping the whole page. " +
+        "Returns the best matches with [ref=eN] for interactive elements (use them with browser_click/type/select/hover) and plain matches for headings, images and text. " +
+        "Use this instead of a full snapshot when you know what you are looking for; take browser_snapshot for structure or surrounding context.",
+      input: obj({
+        query: str("Text to search for in visible element names and page text (case-insensitive substring; exact matches rank first)."),
+        role: str("Filter by role or tag: button, link, textbox, checkbox, combobox, heading, img, iframe, text, …"),
+        limit: num("Maximum matches to return (default 20, max 50)."),
+        tab_id: tabArg,
+      }),
+      async execute(args: any, context: any) {
+        if (!args.query && !args.role) throw new Error("browser_find needs query, role, or both")
+        const result = await call("find", args, 30_000, context?.signal)
+        return ok(String(result))
+      },
+    },
+
+    {
+      name: "browser_js",
+      description:
+        "Run JavaScript in the page and get the result back. The last expression's value (or an explicit top-level return) is returned as readable JSON or text; top-level await is supported. " +
+        "Runs through Chrome's debugger (a yellow debugging banner may appear briefly). Blocked in read-only workflows. " +
+        `Reusable helpers: save a .js file in ${helpersDir}/ (it may use \`args\` and top-level return/await) and call browser_js with helper: "name" instead of code. ` +
+        "Save helpful snippets there as you discover them; helper names are reused across tasks.",
+      input: obj({
+        code: str('JavaScript to run in the page, e.g. "document.title" or "const rows = [...]; return rows.map(...)". await and return work at the top level.'),
+        helper: str(`Name of a saved helper in ${helpersDir}/ (with or without .js), run instead of code. Use args to pass JSON.`),
+        args: { description: "JSON value exposed as `args` inside code or the helper." },
+        dialog_policy: dialogPolicyArg(),
+        dialog_text: dialogTextArg(),
+        tab_id: tabArg,
+      }),
+      async execute(args: any, context: any) {
+        const hasCode = typeof args.code === "string" && args.code.trim().length > 0
+        const hasHelper = typeof args.helper === "string" && args.helper.trim().length > 0
+        if (!hasCode && !hasHelper) throw new Error("browser_js needs code or helper")
+        if (hasCode && hasHelper) throw new Error("pass either code or helper, not both")
+        const argsPrefix = args.args !== undefined ? `const args = ${JSON.stringify(args.args)};\n` : ""
+        let code: string
+        if (hasHelper) {
+          const name = helperName(args.helper)
+          const helperDir = join(await sessionDirectory(ctx, context), helpersDir)
+          const file = join(helperDir, `${name}.js`)
+          let source = ""
+          try {
+            source = readFileSync(file, "utf8")
+          } catch {
+            let available: string[] = []
+            try {
+              available = readdirSync(helperDir).filter((entry) => entry.endsWith(".js")).map((entry) => entry.replace(/\.js$/, ""))
+            } catch {
+              /* no helper dir yet */
+            }
+            throw new Error(
+              `browser helper "${name}" not found at ${file}. ` +
+                (available.length > 0 ? `Available helpers: ${available.join(", ")}. ` : "No helpers saved yet. ") +
+                `Write ${helpersDir}/${name}.js in the project directory; it can use \`args\` and top-level return/await.`,
+            )
+          }
+          if (source.length > 100_000) throw new Error(`browser helper "${name}" is too large (max 100 KB)`)
+          code = `const args = ${JSON.stringify(args.args ?? null)};\n${source}`
+        } else {
+          code = argsPrefix + String(args.code)
+        }
+        const result = await call("js", { ...args, code, helper: undefined }, 120_000, context?.signal)
+        return ok(String(result))
+      },
+    },
+
+    {
+      name: "browser_network",
+      description:
+        "Read recent fetch/XMLHttpRequest traffic for a tab: method, URL, status, duration, errors and captured response bodies. " +
+        "Captured debugger-free by the page hook (last 300 requests; navigation clears the log). " +
+        "action=list shows recent requests (use filter / only_errors); action=body returns the response body for one #id; action=clear empties the log.",
+      input: obj(
+        {
+          action: pick(["list", "body", "clear"], "list requests, read a response body, or clear the log."),
+          id: num("Request #id for action=body (from action=list)."),
+          filter: str("Only list requests whose URL or method contains this text (case-insensitive)."),
+          only_errors: bool("Only list failed requests (network error or HTTP status >= 400)."),
+          limit: num("How many recent requests for action=list (default 20, max 100)."),
+          tab_id: tabArg,
+        },
+        ["action"],
+      ),
+      async execute(args: any, context: any) {
+        const action = String(args.action ?? "")
+        if (!["list", "body", "clear"].includes(action)) throw new Error("browser_network action must be list, body or clear")
+        if (action === "body" && typeof args.id !== "number") throw new Error("browser_network action=body needs id (the #number from action=list)")
+        const result = await call("network." + action, args, 30_000, context?.signal)
+        return ok(String(result))
+      },
+    },
+
+    {
+      name: "browser_drag",
+      description:
+        "Drag an element to another place with a real mouse event (HTML5 drag-and-drop and pointer-driven drag libraries). " +
+        "Give source and target either as refs/selectors/text (from_ref/from_selector/from_text, to_...) or viewport coordinates (from_x/from_y, to_x/to_y). " +
+        "Briefly attaches Chrome's debugger. Blocked in read-only workflows. Dialogs obey dialog_policy.",
+      input: obj({
+        from_ref: str("Drag source: element ref from the latest browser_snapshot."),
+        from_selector: str("Drag source: CSS selector."),
+        from_text: str("Drag source: visible text of the element."),
+        from_x: num("Drag source X in viewport pixels (with from_y)."),
+        from_y: num("Drag source Y in viewport pixels (with from_x)."),
+        to_ref: str("Drop target: element ref from the latest browser_snapshot."),
+        to_selector: str("Drop target: CSS selector."),
+        to_text: str("Drop target: visible text of the element."),
+        to_x: num("Drop target X in viewport pixels (with to_y)."),
+        to_y: num("Drop target Y in viewport pixels (with to_x)."),
+        steps: num("Mouse move steps between source and target (default 10, max 40)."),
+        dialog_policy: dialogPolicyArg(),
+        dialog_text: dialogTextArg(),
+        tab_id: tabArg,
+      }),
+      async execute(args: any, context: any) {
+        const result = await call("drag", args, 60_000, context?.signal)
+        return ok(String(result))
+      },
+    },
+
+    {
+      name: "browser_storage",
+      description:
+        "Inspect or clear site storage for a tab. action=cookies lists cookies for the tab URL (or url=...); clear_cookies removes matching cookies; " +
+        "local_storage / session_storage list entries; clear_local_storage / clear_session_storage remove them. " +
+        "Values are hidden by default — pass include_values=true only when you need them (they may be session secrets). " +
+        "Clearing actions are blocked in read-only workflows; prefix filters storage keys and name filters cookies.",
+      input: obj(
+        {
+          action: pick(
+            ["cookies", "clear_cookies", "local_storage", "clear_local_storage", "session_storage", "clear_session_storage"],
+            "Storage operation to perform.",
+          ),
+          url: str("http(s) URL for cookies (default: the current tab URL)."),
+          name: str("Only this cookie name (for cookies and clear_cookies)."),
+          prefix: str("Only storage keys starting with this prefix (for local/session storage actions)."),
+          include_values: bool("Reveal cookie/storage values (default false; values are hidden and only lengths are shown)."),
+          limit: num("Maximum items to list (default 100, max 500)."),
+          tab_id: tabArg,
+        },
+        ["action"],
+      ),
+      async execute(args: any, context: any) {
+        const result = await call("storage", args, 30_000, context?.signal)
+        return ok(String(result))
+      },
+    },
+
+    {
+      name: "browser_pdf",
+      description:
+        "Print a tab to PDF and save it in the session project directory (.opencode-exports/), returning the file path. " +
+        "Uses Chrome's print pipeline through the debugger (briefly attaches it). " +
+        "Read the file with the read tool (or pdftotext for text). Landscape, scale, paper size and background options are supported.",
+      input: obj({
+        tab_id: tabArg,
+        landscape: bool("Landscape orientation (default portrait)."),
+        print_background: bool("Print CSS backgrounds (default true)."),
+        scale: num("Print scale between 0.1 and 2 (default 1)."),
+        paper_width: num("Paper width in inches (default 8.5)."),
+        paper_height: num("Paper height in inches (default 11)."),
+      }),
+      async execute(args: any, context: any) {
+        const raw = await call("pdf", args, 60_000, context?.signal)
+        const doc = raw as { base64: string; mime: string; tab: { id: number; title: string; url: string } }
+        if (!doc?.base64) return ok("PDF export failed: empty result")
+        try {
+          const exportDir = join(await sessionDirectory(ctx, context), ".opencode-exports")
+          mkdirSync(exportDir, { recursive: true })
+          const file = join(exportDir, `tab${doc.tab?.id ?? "x"}-${Date.now()}.pdf`)
+          const bytes = Buffer.from(doc.base64, "base64")
+          writeFileSync(file, bytes)
+          return ok(
+            `PDF saved: ${file}\n` +
+              `tab ${doc.tab?.id}: ${doc.tab?.title ?? ""} — ${doc.tab?.url ?? ""}\n` +
+              `${bytes.length} bytes — use the read tool on that path (or pdftotext) to read it.`,
+          )
+        } catch (error) {
+          return ok(`PDF exported but could not be saved: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      },
+    },
+
+    {
+      name: "browser_device",
+      description:
+        "Emulate a device viewport (responsive/mobile testing) on a tab via Chrome's Emulation.setDeviceMetricsOverride. " +
+        "action=set needs width and height; mobile=true emulates a mobile viewport; device_scale_factor is optional. " +
+        "The debugger stays attached while emulation is active; action=reset clears it (closing the tab or switching the console engine also clears it). " +
+        "Screenshots then capture the emulated viewport instead of the physical window.",
+      input: obj(
+        {
+          action: pick(["set", "reset"], "Apply or clear a viewport override on this tab."),
+          width: num("Viewport width in CSS px (100–4000) for action=set."),
+          height: num("Viewport height in CSS px (50–4000) for action=set."),
+          mobile: bool("Emulate a mobile viewport (default false)."),
+          device_scale_factor: num("Device pixel ratio between 0.25 and 4 (default 1)."),
+          tab_id: tabArg,
+        },
+        ["action"],
+      ),
+      async execute(args: any, context: any) {
+        const result = await call("device", args, 30_000, context?.signal)
+        return ok(String(result))
       },
     },
 
@@ -889,7 +1220,7 @@ function makeTools(ctx: any) {
         "Workflows are definition-only until the user enables them; this tool does not change anything.",
       input: obj({}),
       async execute(_args: any, context: any) {
-        const result = await bridgeCall("workflows.list", {}, 30_000, context?.signal)
+        const result = await call("workflows.list", {}, 30_000, context?.signal)
         const list = Array.isArray(result) ? (result as any[]) : []
         if (list.length === 0) return ok("No workflows yet.")
         return ok(
@@ -948,7 +1279,7 @@ function makeTools(ctx: any) {
           ...(args.auto_approve_permissions !== undefined ? { autoApprovePermissions: args.auto_approve_permissions } : {}),
           ...(args.timeout_minutes !== undefined ? { timeoutMinutes: args.timeout_minutes } : {}),
         }
-        const workflow = (await bridgeCall("workflows.createDraft", { input }, 30_000, context?.signal)) as any
+        const workflow = (await call("workflows.createDraft", { input }, 30_000, context?.signal)) as any
         return ok(
           `Created workflow "${workflow?.name ?? args.name}" as a disabled draft (id ${workflow?.id ?? "unknown"}).\n` +
             "Ask the user to review it in the Workflows tab and enable it when they are ready.",
@@ -996,7 +1327,7 @@ function makeTools(ctx: any) {
           ...(args.auto_approve_permissions !== undefined ? { autoApprovePermissions: args.auto_approve_permissions } : {}),
           ...(args.timeout_minutes !== undefined ? { timeoutMinutes: args.timeout_minutes } : {}),
         }
-        const workflow = (await bridgeCall("workflows.updateDraft", { id: args.id, input }, 30_000, context?.signal)) as any
+        const workflow = (await call("workflows.updateDraft", { id: args.id, input }, 30_000, context?.signal)) as any
         return ok(`Updated draft "${workflow?.name ?? args.id}". It remains disabled until the user reviews and enables it.`)
       },
     },
@@ -1066,6 +1397,7 @@ export default {
     if (server) {
       let lastEndpoint = JSON.stringify(infoFn())
       endpointTimer = setInterval(() => {
+        refreshRemoteConfig()
         const next = infoFn()
         const key = JSON.stringify(next)
         if (key === lastEndpoint) return
@@ -1079,21 +1411,23 @@ export default {
       }, 5000)
     }
 
+    const definitions = makeTools(ctx)
+    const registry = new Map<string, any>()
     await ctx.tool.transform((editor: any) => {
-      for (const definition of makeTools(ctx)) {
+      for (const definition of definitions) {
         const execute = definition.execute
-        editor.add({
-          ...definition,
-          execute: async (input: any, context: any) => {
-            if (context?.sessionID) state.activeSessions.add(context.sessionID)
-            // Carry the opencode session alongside the tool params so the
-            // extension can route the request to that session's Chrome window.
-            const routed = context?.sessionID ? { ...input, __sessionID: context.sessionID } : input
-            return execute(routed, context)
-          },
-        })
+        const wrapped = async (input: any, context: any) => {
+          if (context?.sessionID) state.activeSessions.add(context.sessionID)
+          // Carry the opencode session alongside the tool params so the
+          // extension can route the request to that session's Chrome window.
+          const routed = context?.sessionID ? { ...input, __sessionID: context.sessionID } : input
+          return execute(routed, context)
+        }
+        registry.set(definition.name, { ...definition, execute: wrapped })
+        editor.add({ ...definition, execute: wrapped })
       }
     })
+    state.tools = registry
 
 
     return () => {

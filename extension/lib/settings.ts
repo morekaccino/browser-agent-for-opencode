@@ -7,6 +7,11 @@ export const PRIVACY_URL = 'https://morekaccino.github.io/browser-agent-for-open
 export const settings = {
   /** Base port to scan for the plugin bridge. */
   bridgePort: storage.defineItem<number>('local:bridgePort', { fallback: 8767 }),
+  /**
+   * Optional remote Chrome DevTools endpoint (from browser-bridge.json cdpUrl).
+   * When set, browser_* tool calls are served by that browser instead of local Chrome.
+   */
+  remoteCdpUrl: storage.defineItem<string>('local:remoteCdpUrl', { fallback: '' }),
   /** Auto-paired from the plugin; only required when browser-bridge.json sets requireToken. */
   bridgeToken: storage.defineItem<string>('local:bridgeToken', { fallback: '' }),
   /** How console messages are captured. */

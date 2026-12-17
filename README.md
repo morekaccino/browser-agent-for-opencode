@@ -10,19 +10,26 @@ This is an independent community project. It is **not affiliated with, endorsed 
 
 | Tool | What it does |
 | --- | --- |
-| `browser_snapshot` | URL, title, console tail, and an indented element tree with `[ref=eN]` handles |
-| `browser_click` / `browser_hover` | Click or hover by ref, CSS selector, or visible text |
+| `browser_snapshot` | URL, title, console tail, recent dialogs, and an element tree with `[ref=eN]` handles. Modes: `full`, compact `roles`, and `diff` (changes since the last snapshot). Includes shadow DOM and same-origin iframes |
+| `browser_find` | Find visible elements by text and/or role and return refs without dumping the page |
+| `browser_click` / `browser_hover` | Click or hover by ref, CSS selector, or visible text. `modifiers` (e.g. `["Control"]`) use real mouse events; dialogs obey `dialog_policy` |
+| `browser_drag` | Drag with a real mouse event (HTML5 drag-and-drop) by ref/selector/text or `x, y` |
 | `browser_type` | Type into inputs, textareas, and contenteditable elements |
-| `browser_press` | Send keyboard keys (Enter, Tab, arrows, …) |
+| `browser_press` | Send keys (Enter, Tab, arrows, …) or combos like `Control+A` / `modifiers: ["Shift"]`; `real: true` uses OS-level events |
 | `browser_select` | Choose an option in a `<select>` |
 | `browser_scroll` | Scroll the page or bring an element into view |
 | `browser_wait_for` | Wait for text, a selector, or a ref to appear |
 | `browser_navigate` | Open a URL, or go back / forward / reload |
-| `browser_tabs` | List, create, close, or activate tabs |
+| `browser_tabs` | List, create, close, activate, or release tabs. Tabs opened by a session are owned by it until released |
 | `browser_upload` | Attach local files to a file input |
 | `browser_downloads` | List recent downloads and their local paths |
 | `browser_console` | Read console output, clear it, or evaluate JavaScript through Chrome's debugger API |
-| `browser_screenshot` | Save a PNG screenshot to `.opencode-screenshots/` |
+| `browser_js` | Run JavaScript in the page (last expression, top-level `await`/`return`, `args`) or a saved helper from `.opencode/browser-helpers/` |
+| `browser_network` | Recent fetch/XHR requests with status, timing, errors, and captured response bodies (debugger-free hook) |
+| `browser_storage` | List or clear cookies and local/session storage for a tab. Values are hidden unless `include_values` is set |
+| `browser_screenshot` | Save a PNG to `.opencode-screenshots/`; `annotate: true` overlays ref labels (set-of-marks) |
+| `browser_pdf` | Print a tab to PDF in `.opencode-exports/` |
+| `browser_device` | Emulate a viewport (width, height, mobile, device scale factor) and reset it |
 
 Every browser tool works from any opencode session — panel, TUI, or `opencode run` — because the tools live in the opencode plugin, not in the extension. Multiple opencode processes are fine: the first binds the bridge port, later ones join through it.
 
@@ -88,6 +95,48 @@ A workflow is one self-contained instruction that runs on a schedule — for exa
 - **Chat-created workflows are drafts.** The agent can use `workflow_list` / `workflow_create` / `workflow_update`; drafts stay disabled until you review and enable them.
 - **Full agency means full responsibility.** A workflow can do anything you can do in the browser with the prompt you write. Treat web content as untrusted and review drafts before enabling them.
 
+## Agent helpers and skill
+
+`browser_js` runs JavaScript in the page with the value of the last expression, or an explicit top-level `return`, returned as readable JSON or text. Top-level `await` works. Reusable snippets go in `.opencode/browser-helpers/<name>.js` in the project directory and are called with `browser_js helper="<name>"` (optionally with `args`). The bridge plugin installer also copies the agent skill to `~/.config/opencode/skills/browser/SKILL.md` so opencode sessions know the ref workflow, snapshot modes, helpers, and safety rules.
+
+## MCP server
+
+`mcp/browser-bridge-mcp.mjs` exposes the same tools over MCP stdio for Claude Code, Codex, Cursor, and other MCP clients. Tool calls are executed by the live opencode plugin, so screenshot/PDF saving, helpers, and tab ownership behave the same. It needs the bridge plugin running in opencode and reads the port/token from `~/.config/opencode/browser-bridge.json` (override with `BROWSER_BRIDGE_CONFIG`; set `BROWSER_BRIDGE_SESSION` to share one browser session between runs).
+
+```json
+{
+  "mcpServers": {
+    "browser-bridge": {
+      "command": "node",
+      "args": ["C:/path/to/opencode-extension/mcp/browser-bridge-mcp.mjs"]
+    }
+  }
+}
+```
+
+Each MCP process gets its own Chrome automation window unless `BROWSER_BRIDGE_SESSION` is set. After plugin changes, run `npm run mcp:manifest` to refresh `mcp/tools.generated.json`.
+
+## Remote Chrome over CDP
+
+Set `cdpUrl` in `~/.config/opencode/browser-bridge.json` to drive another Chrome instead of local Chrome:
+
+```json
+{ "token": "…", "port": 8767, "cdpUrl": "http://127.0.0.1:9222" }
+```
+
+Start that Chrome with `--remote-debugging-port=9222 --remote-allow-origins=*` (or run headless in Docker/on a VPS). The plugin forwards the URL to the extension, which connects over the DevTools protocol and serves `browser_*` tools from a second backend: snapshots, `find`, `js`, network/console capture over CDP, dialogs, storage, PDF, screenshots, device emulation, and uploads (paths must exist on the remote machine). Workflows keep running locally because the scheduler lives in the extension. Remove `cdpUrl` (or set it empty) to return to local Chrome. The remote Chrome must allow the extension origin, hence `--remote-allow-origins=*`.
+
+## Tests
+
+```bash
+npm run compile     # typecheck extension + plugin
+npm run test        # vitest unit tests
+npm run test:e2e    # real Chrome for Testing + built extension + remote CDP
+npm run check       # compile, unit tests, MCP manifest freshness
+```
+
+`npm run e2e` first builds the extension, then launches a dedicated Chrome for Testing profile with the extension loaded (put it in `%LOCALAPPDATA%\chrome-for-testing` or set `CHROME_PATH`), plus a second Chrome instance without the extension for the remote-CDP tests. The end-to-end suite covers local features against fixture websites and the same features through remote CDP.
+
 ## Console engines
 
 - **hook** (default): captures `console.*`, uncaught errors, and promise rejections from page load without Chrome warnings. Normal page snapshots, clicks, typing, scrolling, navigation, synthetic key/hover events, and viewport screenshots stay debugger-free. `browser_console` exec, full-page screenshots, file uploads, iframe scans, coordinate input, and `real:true` key/pointer input briefly attach the debugger (a yellow banner may appear), then detach.
@@ -104,11 +153,12 @@ The extension asks for:
 - `storage` — settings, workflows, run history, local connection credentials.
 - `tabs` — open-tab context and tab management.
 - `scripting` — packaged content scripts and page actions.
-- `debugger` — console exec, screenshots, iframe input, file uploads.
+- `debugger` — console exec, screenshots, PDF export, uploads, modified/coordinate input, drag, device emulation.
 - `sidePanel` — the main UI.
 - `alarms` — workflow schedules and bridge retries.
 - `downloads` — list recent downloads when asked.
 - `notifications` — workflow completion/failure notices.
+- `cookies` — list or clear cookies for the current site when asked (values hidden by default).
 - `<all_urls>` — the user can ask the agent to work on any site.
 
 Full justifications: [`store/permissions.md`](store/permissions.md).
@@ -148,7 +198,7 @@ npm run store:package
 This builds the extension, vendors the bridge plugin into the package, creates
 the Chrome Web Store zip, scans for secrets and forbidden files, and writes:
 
-- `store/browser-agent-for-opencode-0.2.0-chrome.zip`
+- `store/browser-agent-for-opencode-0.3.0-chrome.zip`
 - `store/SHA256SUMS.txt`
 
 The verifier also checks that the zip contains `manifest.json` at its root and
@@ -159,13 +209,17 @@ live in [`store/`](store/).
 ### Project layout
 
 ```
-extension/   WXT + React MV3 extension (side panel, content scripts, SW)
-  lib/       page actions, bridge client, debugger, workflows
-  public/    icons, setup plugin, privacy page assets
-plugin/      opencode V2 plugin: browser + workflow tools, WebSocket bridge
-scripts/     installer, dev server, browser launcher, status, package verifier
-docs/        GitHub Pages: overview, setup, privacy policy
-store/       listing copy, permission justifications, screenshots, checklist
+extension/    WXT + React MV3 extension (side panel, content scripts, SW)
+  lib/        page actions, bridge client, debugger, workflows, remote CDP backend
+  public/     icons, setup plugin, privacy page assets
+  tests/      vitest unit tests
+plugin/       opencode V2 plugin: browser + workflow tools, WebSocket bridge, MCP tool-call handler
+mcp/          MCP stdio shim + generated tool manifest
+skills/       agent skill copied by the plugin installer
+scripts/      installer, dev server, browser launcher, status, manifest builder, package verifier
+tests/e2e/    Chrome for Testing end-to-end suite and fixture sites
+docs/         GitHub Pages: overview, setup, privacy policy
+store/        listing copy, permission justifications, screenshots, checklist
 ```
 
 ## Troubleshooting
@@ -175,6 +229,8 @@ store/       listing copy, permission justifications, screenshots, checklist
 - **401 / authentication required** — V2 uses the password in `~/.local/state/opencode/service.json`; `npm run status` prints it locally. For a server started with `OPENCODE_SERVER_PASSWORD`, enter that password manually.
 - **`console.exec`, full-page screenshots, uploads, iframe scans, coordinate input, or `real:true` key/pointer input cannot attach** — close DevTools on that tab; Chrome does not allow the debugger to attach while DevTools is open. Viewport screenshots and normal input do not use the debugger.
 - **A page cannot be scripted** — `chrome://`, the Chrome Web Store, and the PDF viewer are protected. `file://` pages require “Allow access to file URLs” in the extension details.
+- **Remote Chrome rejects the connection** — start it with `--remote-allow-origins=*` in addition to `--remote-debugging-port`. Headless Chrome (`--headless=new`) works well for remote/CDP setups.
+- **Device emulation keeps the debugging banner** — that is intentional; run `browser_device action=reset`, close the tab, or change the console engine to detach the debugger.
 - **Local network access** — newer Chrome versions gate some loopback requests. Use `localhost` for the opencode server and allow local network access for the extension if Chrome blocks the bridge WebSocket.
 - **Extension won't load on Windows** — select the folder that contains `manifest.json` (`extension\.output\chrome-mv3`) and make sure the build completed.
 - **PowerShell blocks npm** — use `npm.cmd` or adjust the execution policy for your user.

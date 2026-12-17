@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.0
+
+- New tools: `browser_js` (top-level await/return, structured results, saved
+  helpers in `.opencode/browser-helpers/`), `browser_find`, `browser_network`
+  (debugger-free fetch/XHR capture with response bodies), `browser_drag`,
+  `browser_storage` (cookies and local/session storage, values hidden by
+  default), `browser_pdf`, and `browser_device` (viewport emulation).
+- `browser_snapshot` modes: `full`, compact flat `roles`, and `diff` (only
+  changed lines since the previous snapshot). Open shadow roots and
+  same-origin iframe content now appear in snapshots and work with refs.
+- Dialog handling: `alert`/`confirm`/`prompt` are auto-answered per
+  `dialog_policy`/`dialog_text` and reported; snapshots list recent dialogs.
+- Input: `modifiers` on click/press (combo syntax like `Control+A`), real
+  mouse modified clicks, and `browser_drag` for HTML5 drag-and-drop.
+- `browser_screenshot annotate=true` overlays element refs (set-of-marks) and
+  lists the labelled elements; viewport captures are throttled to Chrome's
+  quota.
+- Tab ownership: tabs opened by a session are owned by it until released,
+  idle finish, or close; `browser_tabs action=release` gives them back.
+- MCP stdio shim (`mcp/browser-bridge-mcp.mjs`) exposing the same tools to
+  Claude Code, Codex, Cursor, and other MCP clients; tool calls run inside the
+  live opencode plugin.
+- Optional remote Chrome over CDP: set `cdpUrl` in `browser-bridge.json`
+  (start remote Chrome with `--remote-debugging-port` and
+  `--remote-allow-origins=*`); add `"cookies"` permission.
+- Agent skill at `skills/browser/SKILL.md` (installed with the plugin).
+- Tests: vitest unit suite and a real-Chrome end-to-end suite (`npm run e2e`)
+  covering local and remote CDP paths.
+
 ## Unreleased
 
 - Redesign the side panel to match the opencode design system: opencode color
