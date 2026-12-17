@@ -106,8 +106,10 @@
       <h2>4. How the data is used</h2>
       <p>
         The extension uses the data only to provide its single purpose: letting a local opencode agent inspect and
-        operate your browser on your instructions. That includes taking page snapshots, clicking, typing, navigating,
-        reading the console, taking screenshots, managing tabs, uploading files, and running scheduled workflows.
+        operate your browser on your instructions. That includes taking page snapshots, finding elements, clicking,
+        dragging, typing, navigating, reading the console and fetch/XHR traffic, evaluating JavaScript, taking
+        screenshots, exporting PDFs, reading or clearing site storage (with values hidden by default), managing tabs,
+        uploading files, and running scheduled workflows.
       </p>
       <p>
         The extension does not use your data for advertising, profiling, credit decisions, or any purpose unrelated to
@@ -151,7 +153,8 @@
         </li>
         <li>
           opencode stores its own sessions, logs, and generated files (including screenshots saved to
-          <code>.opencode-screenshots/</code>) on your device under its configured directories.
+          <code>.opencode-screenshots/</code> and PDFs saved to <code>.opencode-exports/</code>) on your device under
+          its configured directories.
         </li>
         <li>
           Your model provider may retain prompts and responses according to its own policy. We do not control that

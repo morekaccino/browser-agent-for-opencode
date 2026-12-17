@@ -1,12 +1,31 @@
 import { browser } from 'wxt/browser'
 import type { ConsoleEntry, ConsoleLevel } from './protocol'
 import { pushConsole } from './console-buffer'
+import { pushDialog } from './dialog-buffer'
+import { getActiveDialogPolicy } from './dialog-policy'
+import { evaluateSmart, type EvalResult } from './eval-format'
 import { settings } from './settings'
 
+export type { EvalResult }
+
 const attached = new Set<number>()
+/** Tabs whose debugger must stay attached (device emulation overrides). */
+const pinned = new Set<number>()
 
 export function isAttached(tabId: number): boolean {
   return attached.has(tabId)
+}
+
+export function isPinned(tabId: number): boolean {
+  return pinned.has(tabId)
+}
+
+export function pinDebugger(tabId: number): void {
+  pinned.add(tabId)
+}
+
+export function unpinDebugger(tabId: number): void {
+  pinned.delete(tabId)
 }
 
 export async function ensureAttached(tabId: number): Promise<void> {
@@ -26,6 +45,9 @@ export async function ensureAttached(tabId: number): Promise<void> {
   await browser.debugger.sendCommand({ tabId }, 'Runtime.enable')
   await browser.debugger.sendCommand({ tabId }, 'Log.enable')
   await browser.debugger.sendCommand({ tabId }, 'Page.enable')
+  // Background/automation tabs are unfocused; emulated focus lets key and
+  // clipboard input reach the page reliably (the same trick DevTools clients use).
+  await browser.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {})
 }
 
 async function probe(tabId: number): Promise<boolean> {
@@ -38,6 +60,7 @@ async function probe(tabId: number): Promise<boolean> {
 }
 
 export async function detach(tabId: number): Promise<void> {
+  pinned.delete(tabId)
   if (!attached.has(tabId)) return
   attached.delete(tabId)
   try {
@@ -48,16 +71,19 @@ export async function detach(tabId: number): Promise<void> {
 }
 
 export async function detachAll(): Promise<void> {
+  pinned.clear()
   for (const tabId of Array.from(attached)) await detach(tabId)
 }
 
 /**
  * One-off CDP work (iframe scans, x/y input, uploads, screenshots) should not
  * leave the debugger attached in the default hook engine. In debugger mode the
- * attachment is intentional (console capture), so keep it.
+ * attachment is intentional (console capture), so keep it. Tabs with an active
+ * device emulation override stay pinned until browser_device action=reset.
  */
 export async function detachIfEphemeral(tabId: number): Promise<void> {
   try {
+    if (pinned.has(tabId)) return
     if ((await settings.consoleEngine.getValue()) !== 'debugger') await detach(tabId)
   } catch {
     /* settings/storage unavailable */
@@ -124,6 +150,28 @@ export function initDebugger(): void {
           url: entry.url,
           line: entry.lineNumber,
         })
+      } else if (method === 'Page.javascriptDialogOpening') {
+        // Page scripts are intercepted by the MAIN-world hook; this covers
+        // beforeunload and dialogs opened from frames the hook cannot patch.
+        const type = params.type === 'beforeunload' ? 'beforeunload' : params.type === 'alert' || params.type === 'confirm' || params.type === 'prompt' ? params.type : 'other'
+        const active = getActiveDialogPolicy(tabId)
+        const accepted = type === 'beforeunload' ? true : active.policy === 'accept'
+        const promptText = type === 'prompt' && accepted ? active.text || String(params.defaultPrompt ?? '') : undefined
+        pushDialog(tabId, {
+          ts: Date.now(),
+          type,
+          message: String(params.message ?? ''),
+          accepted,
+          ...(promptText != null ? { promptText } : {}),
+          url: params.url,
+          via: 'debugger',
+        })
+        void browser.debugger
+          .sendCommand({ tabId }, 'Page.handleJavaScriptDialog', {
+            accept: accepted,
+            ...(type === 'prompt' && accepted ? { promptText: promptText ?? '' } : {}),
+          })
+          .catch(() => {})
       }
     } catch {
       /* never crash on a malformed CDP event */
@@ -131,40 +179,25 @@ export function initDebugger(): void {
   })
 
   browser.debugger.onDetach.addListener((source) => {
-    if (source.tabId != null) attached.delete(source.tabId)
-  })
-}
-
-export interface EvalResult {
-  text: string
-  isError: boolean
-}
-
-export async function evaluate(tabId: number, expression: string): Promise<EvalResult> {
-  await ensureAttached(tabId)
-  const response: any = await browser.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
-    expression,
-    awaitPromise: true,
-    returnByValue: true,
-    userGesture: true,
-  })
-  if (response?.exceptionDetails) {
-    const details = response.exceptionDetails
-    const description = details.exception?.description ?? details.text ?? 'evaluation error'
-    return { text: String(description).slice(0, 8000), isError: true }
-  }
-  const result = response?.result
-  if (!result) return { text: 'undefined', isError: false }
-  try {
-    if ('value' in result && result.value !== undefined) {
-      if (typeof result.value === 'string') return { text: result.value, isError: false }
-      return { text: JSON.stringify(result.value, null, 2)?.slice(0, 8000) ?? String(result.value), isError: false }
+    if (source.tabId != null) {
+      attached.delete(source.tabId)
+      pinned.delete(source.tabId)
     }
-    if (result.unserializableValue) return { text: String(result.unserializableValue), isError: false }
-    return { text: String(result.description ?? result.type ?? 'undefined').slice(0, 8000), isError: false }
-  } catch {
-    return { text: String(result.description ?? 'undefined').slice(0, 8000), isError: false }
-  }
+  })
+}
+
+/** Evaluate page JavaScript through Runtime.evaluate (smart wrapping + structured values). */
+export async function evaluate(tabId: number, expression: string, maxChars = 8000): Promise<EvalResult> {
+  await ensureAttached(tabId)
+  const raw = async (code: string, replMode: boolean) =>
+    browser.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
+      expression: code,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+      replMode,
+    })
+  return evaluateSmart(raw, expression, maxChars)
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -234,16 +267,16 @@ function message(error: unknown): string {
  * Coordinates are CSS pixels relative to the tab's viewport.
  * ---------------------------------------------------------------------------------------- */
 
-export async function clickPoint(tabId: number, x: number, y: number): Promise<void> {
+export async function clickPoint(tabId: number, x: number, y: number, modifiers = 0): Promise<void> {
   await ensureAttached(tabId)
-  const base = { x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1, modifiers: 0 }
+  const base = { x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1, modifiers }
   await browser.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...base })
   await browser.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: 1 })
   await browser.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 })
 }
 
 /** Move the real pointer so CSS :hover and pointer handlers run. */
-export async function hoverPoint(tabId: number, x: number, y: number): Promise<void> {
+export async function hoverPoint(tabId: number, x: number, y: number, modifiers = 0): Promise<void> {
   await ensureAttached(tabId)
   await browser.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', {
     type: 'mouseMoved',
@@ -251,7 +284,7 @@ export async function hoverPoint(tabId: number, x: number, y: number): Promise<v
     y: Math.round(y),
     button: 'none',
     buttons: 0,
-    modifiers: 0,
+    modifiers,
   })
 }
 
@@ -293,9 +326,22 @@ const KEYS: Record<string, { code: string; vk: number; text?: string }> = {
   PageUp: { code: 'PageUp', vk: 33 },
   PageDown: { code: 'PageDown', vk: 34 },
   ' ': { code: 'Space', vk: 32, text: ' ' },
+  Control: { code: 'ControlLeft', vk: 17 },
+  Shift: { code: 'ShiftLeft', vk: 16 },
+  Alt: { code: 'AltLeft', vk: 18 },
+  Meta: { code: 'MetaLeft', vk: 91 },
 }
 
-export async function pressKeyCdp(tabId: number, key: string): Promise<void> {
+const MODIFIER_KEYS: Record<string, { key: string; code: string; vk: number }> = {
+  Control: { key: 'Control', code: 'ControlLeft', vk: 17 },
+  Alt: { key: 'Alt', code: 'AltLeft', vk: 18 },
+  Shift: { key: 'Shift', code: 'ShiftLeft', vk: 16 },
+  Meta: { key: 'Meta', code: 'MetaLeft', vk: 91 },
+}
+
+const MODIFIER_BITS: Record<string, number> = { Alt: 1, Control: 2, Meta: 4, Shift: 8 }
+
+export async function pressKeyCdp(tabId: number, key: string, modifiers = 0, modifierNames: string[] = []): Promise<void> {
   const named = KEYS[key]
   if (!named && key.length !== 1) throw new Error(`unsupported key: ${key}`)
   await ensureAttached(tabId)
@@ -307,7 +353,51 @@ export async function pressKeyCdp(tabId: number, key: string): Promise<void> {
     info = { code, vk: key.charCodeAt(0), text: key }
   }
 
-  const base = { key, code: info.code, windowsVirtualKeyCode: info.vk, nativeVirtualKeyCode: info.vk }
+  const ordered = modifierNames.filter((name) => MODIFIER_KEYS[name])
+  if (ordered.length > 0) {
+    // Modifier keys are sent as real key events around the main key, the same
+    // sequence Chrome's own DevTools protocol clients use for shortcuts.
+    let mask = modifiers
+    let running = 0
+    for (const name of ordered) {
+      running |= MODIFIER_BITS[name] ?? 0
+      const mod = MODIFIER_KEYS[name] as { key: string; code: string; vk: number }
+      await browser.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: mod.key,
+        code: mod.code,
+        windowsVirtualKeyCode: mod.vk,
+        nativeVirtualKeyCode: mod.vk,
+        modifiers: running,
+      })
+    }
+    mask = running || modifiers
+    const shortcut = (mask & (1 | 2 | 4)) !== 0 && !named
+    const eventKey = shortcut && key.length === 1 && !(mask & 8) && key !== key.toLowerCase() ? key.toLowerCase() : key
+    const base = { key: eventKey, code: info.code, windowsVirtualKeyCode: info.vk, nativeVirtualKeyCode: info.vk, modifiers: mask }
+    await browser.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      ...base,
+      ...(info.text && !shortcut ? { text: info.text, unmodifiedText: info.text } : {}),
+    })
+    await browser.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+    let remaining = mask
+    for (const name of [...ordered].reverse()) {
+      remaining &= ~(MODIFIER_BITS[name] ?? 0)
+      const mod = MODIFIER_KEYS[name] as { key: string; code: string; vk: number }
+      await browser.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: mod.key,
+        code: mod.code,
+        windowsVirtualKeyCode: mod.vk,
+        nativeVirtualKeyCode: mod.vk,
+        modifiers: remaining,
+      })
+    }
+    return
+  }
+
+  const base = { key, code: info.code, windowsVirtualKeyCode: info.vk, nativeVirtualKeyCode: info.vk, modifiers }
   await browser.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
   if (info.text) {
     await browser.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', {
@@ -318,6 +408,29 @@ export async function pressKeyCdp(tabId: number, key: string): Promise<void> {
     })
   }
   await browser.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+}
+
+export interface PdfOptions {
+  landscape?: boolean
+  printBackground?: boolean
+  scale?: number
+  paperWidth?: number
+  paperHeight?: number
+}
+
+/** Print the current page to PDF through the debugger (returns base64). */
+export async function printToPdf(tabId: number, options: PdfOptions = {}): Promise<string> {
+  await ensureAttached(tabId)
+  const response: any = await browser.debugger.sendCommand({ tabId }, 'Page.printToPDF', {
+    printBackground: options.printBackground !== false,
+    landscape: options.landscape === true,
+    ...(typeof options.scale === 'number' ? { scale: options.scale } : {}),
+    ...(typeof options.paperWidth === 'number' ? { paperWidth: options.paperWidth } : {}),
+    ...(typeof options.paperHeight === 'number' ? { paperHeight: options.paperHeight } : {}),
+  })
+  const data = response?.data
+  if (!data) throw new Error('Page.printToPDF returned no data')
+  return String(data)
 }
 
 export interface FrameSnapshot {

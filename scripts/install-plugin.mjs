@@ -15,6 +15,7 @@ import { execSync } from 'node:child_process'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const source = join(root, 'plugin', 'browser-bridge.ts')
+const skillSource = join(root, 'skills', 'browser', 'SKILL.md')
 
 function fallbackConfigDir() {
   return process.env.XDG_CONFIG_HOME
@@ -64,6 +65,7 @@ const config = configDir()
 const plugins = join(config, 'plugins')
 const destination = join(plugins, 'browser-bridge.ts')
 const tokenFile = join(config, 'browser-bridge.json')
+const skillDestination = join(config, 'skills', 'browser', 'SKILL.md')
 
 mkdirSync(plugins, { recursive: true })
 copyFileSync(source, destination)
@@ -71,6 +73,11 @@ const created = writeTokenFile(tokenFile)
 
 console.log(`installed plugin -> ${destination}`)
 console.log(`bridge config    -> ${tokenFile}${created ? ' (created)' : ' (existing)'}`)
+if (existsSync(skillSource)) {
+  mkdirSync(dirname(skillDestination), { recursive: true })
+  copyFileSync(skillSource, skillDestination)
+  console.log(`agent skill      -> ${skillDestination}`)
+}
 
 try {
   const parsed = JSON.parse(readFileSync(tokenFile, 'utf8'))

@@ -3,11 +3,14 @@ import { forgetAutomationWindow } from '../lib/automation-windows'
 import { ensureBridgeConnected, initBridge, restartBridge } from '../lib/bridge'
 import { clearConsole, pushConsole } from '../lib/console-buffer'
 import { detachAll, initDebugger, isAttached } from '../lib/debugger'
+import { clearDialogs, pushDialog } from '../lib/dialog-buffer'
 import { forgetAgentWindow, forgetTab, handleRequest } from '../lib/handlers'
+import { clearNetwork, pushNetwork } from '../lib/network-buffer'
 import { bindSessionWindow, forgetSession, forgetWindow } from '../lib/routing'
 import { healOpenTabs } from '../lib/inject'
 import type { ConsoleEntry } from '../lib/protocol'
 import { settings } from '../lib/settings'
+import { forgetOwnedTab } from '../lib/tab-ownership'
 import { initWorkflowRunner } from '../lib/workflows/runner'
 
 export default defineBackground(() => {
@@ -38,6 +41,20 @@ export default defineBackground(() => {
       if (tabId != null && msg.entry && !isAttached(tabId)) {
         pushConsole(tabId, msg.entry)
       }
+      return undefined
+    }
+
+    // fetch/XHR entries relayed from the MAIN-world hook
+    if (msg.kind === 'network') {
+      const tabId = sender.tab?.id
+      if (tabId != null && msg.entry) pushNetwork(tabId, msg.entry as any)
+      return undefined
+    }
+
+    // alert/confirm/prompt entries relayed from the MAIN-world hook
+    if (msg.kind === 'dialog') {
+      const tabId = sender.tab?.id
+      if (tabId != null && msg.entry) pushDialog(tabId, msg.entry as any)
       return undefined
     }
 
@@ -86,7 +103,10 @@ export default defineBackground(() => {
 
   browser.tabs.onRemoved.addListener((tabId) => {
     clearConsole(tabId)
+    clearNetwork(tabId)
+    clearDialogs(tabId)
     forgetTab(tabId)
+    void forgetOwnedTab(tabId)
   })
 
   browser.windows.onRemoved.addListener((windowId) => {
@@ -96,7 +116,11 @@ export default defineBackground(() => {
   })
 
   browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.status === 'loading') clearConsole(tabId)
+    if (changeInfo.status === 'loading') {
+      clearConsole(tabId)
+      clearNetwork(tabId)
+      clearDialogs(tabId)
+    }
   })
 
   settings.consoleEngine.watch((engine) => {
