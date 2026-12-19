@@ -157,7 +157,7 @@ The extension asks for:
 - `sidePanel` — the main UI.
 - `alarms` — workflow schedules and bridge retries.
 - `downloads` — list recent downloads when asked.
-- `notifications` — workflow completion/failure notices.
+- `notifications` — workflow completion/failure notices and chat-finished notices.
 - `cookies` — list or clear cookies for the current site when asked (values hidden by default).
 - `<all_urls>` — the user can ask the agent to work on any site.
 

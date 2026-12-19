@@ -40,7 +40,8 @@ Use these texts in the Chrome Web Store **Privacy practices → Permissions** fi
 
 ## `notifications`
 
-> Notifies the user when a scheduled workflow finishes, fails, or needs attention.
+> Notifies the user when a scheduled workflow finishes, fails, or needs attention,
+> and when a chat reply finishes or fails while the side panel is not focused.
 
 ## Host permission: `<all_urls>`
 

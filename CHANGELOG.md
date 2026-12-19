@@ -65,6 +65,13 @@
 - Add session commands `/undo`, `/redo`, `/compact`, `/fork`, `/btw`, and
   `/rename` (also in the chat menu), plus a `/btw` side-question card that is
   not added to the conversation and a compaction progress row.
+- Show a browser notification when a chat finishes or fails while the side
+  panel is not focused (configurable in Settings, Assistant). Clicking the
+  notification focuses the panel window.
+- Match opencode's timeline in the chat feed: tool runs fold into an expandable
+  "Used N tools >" row, thoughts fold into Thought/Thinking rows with heading,
+  step count, and duration, and active turns show a shimmering Working (or
+  Waiting) status line.
 
 ## 0.2.0 — first Chrome Web Store release
 

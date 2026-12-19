@@ -55,7 +55,15 @@ export function ChatView({
   const current = opencode.sessions.find((session) => session.id === opencode.currentId)
   const currentStatus = current ? opencode.statuses[current.id] : undefined
   const currentActive = isRunActive(currentStatus)
-  const activeLabel = currentStatus === 'retry' ? 'retrying…' : 'working…'
+  const activeLabel = currentStatus === 'retry' ? 'Retrying' : 'Working'
+  const currentPermissions = useMemo(
+    () => opencode.permissions.filter((permission) => permission.sessionID === opencode.currentId),
+    [opencode.permissions, opencode.currentId],
+  )
+  const currentForms = useMemo(
+    () => opencode.forms.filter((form) => form.sessionID === opencode.currentId),
+    [opencode.forms, opencode.currentId],
+  )
   const currentTitle =
     current?.title && !current.title.trim().startsWith('ses_') ? current.title : 'New session'
   const connected = opencode.health === 'ok' && bridge.state === 'connected'
@@ -212,6 +220,13 @@ export function ChatView({
               revert={opencode.revert ? { count: opencode.revertedUserCount, files: opencode.revert.files } : null}
               sideAnswer={opencode.sideAnswer}
               compacting={opencode.compacting}
+              waiting={
+                currentPermissions.length > 0
+                  ? 'approval'
+                  : currentForms.length > 0
+                    ? 'answer'
+                    : null
+              }
               onRetry={lastUserText ? () => send(lastUserText) : undefined}
               onDismissError={opencode.clearError}
               onSuggestion={send}
@@ -229,8 +244,8 @@ export function ChatView({
           {!needsSetup ? (
             <>
               <RequestDock
-                permissions={opencode.permissions.filter((permission) => permission.sessionID === opencode.currentId)}
-                forms={opencode.forms.filter((form) => form.sessionID === opencode.currentId)}
+                permissions={currentPermissions}
+                forms={currentForms}
                 onClick={() => setRequestOpen(true)}
               />
               {composer}
@@ -289,8 +304,8 @@ export function ChatView({
       <RequestSheet
         open={requestOpen}
         onOpenChange={setRequestOpen}
-        permissions={opencode.permissions.filter((permission) => permission.sessionID === opencode.currentId)}
-        forms={opencode.forms.filter((form) => form.sessionID === opencode.currentId)}
+        permissions={currentPermissions}
+        forms={currentForms}
         onReplyPermission={opencode.replyPermission}
         onReplyForm={opencode.replyForm}
         onCancelForm={opencode.cancelForm}

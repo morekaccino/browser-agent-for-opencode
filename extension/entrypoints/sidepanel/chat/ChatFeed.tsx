@@ -4,6 +4,7 @@ import type { PendingPromptItem, SideAnswerState, UiMessage, UiPart } from '../u
 import { Markdown } from '../components/Markdown'
 import { Badge, Button, Chip, EmptyState, IconButton } from '../design/primitives'
 import { Icon } from '../design/Icon'
+import { formatElapsed, reasoningHeading } from './session-helpers'
 
 async function copy(text: string): Promise<void> {
   try {
@@ -59,14 +60,12 @@ function ActivityRow({ part }: { part: UiPart }) {
       </span>
       <div className="tool-row-main">
         <div className="tool-row-head">
-          <code>{part.tool}</code>
+          <code className={isRunning ? 'text-shimmer' : undefined}>{part.tool}</code>
           {isRunning ? (
             <Badge tone="primary" icon="progress_activity">running</Badge>
           ) : status === 'error' ? (
-            <Badge tone="error" icon="error">error</Badge>
-          ) : (
-            <Badge tone="neutral" icon="check">done</Badge>
-          )}
+            <Badge tone="error" icon="error">failed</Badge>
+          ) : null}
           {hasDetails ? (
             <IconButton
               icon="content_copy"
@@ -93,50 +92,91 @@ function ActivityRow({ part }: { part: UiPart }) {
   )
 }
 
+function TimelineChevron({ open }: { open: boolean }) {
+  return <Icon name="expand_more" className={`sm timeline-group-chevron${open ? ' is-open' : ''}`} />
+}
+
+/** OpenCode's "Used N tools >" disclosure over a run of tool calls. */
 function ActivityGroup({ parts }: { parts: UiPart[] }) {
   const [open, setOpen] = useState(false)
-  const running = parts.some((part) => {
-    const status = part.state?.status
-    return status === 'running' || status === 'streaming' || status === 'pending'
-  })
-  const failed = parts.some((part) => part.state?.status === 'error')
-  const names = parts.map((part) => part.tool).filter(Boolean) as string[]
-  const summary = names.length > 2 ? `${names.slice(0, 2).join(' · ')} +${names.length - 2}` : names.join(' · ')
-
+  const count = parts.length
   return (
-    <div className={`activity-group${open ? ' is-open' : ''}`}>
-      <button type="button" className="activity-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
-        <span className={`activity-status${running ? ' is-running' : failed ? ' is-error' : ' is-done'}`}>
-          <Icon name={running ? 'progress_activity' : failed ? 'error' : 'check'} className="sm" />
+    <div className={`timeline-group timeline-group-tools${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        className="timeline-group-head"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+      >
+        <span className="timeline-group-label">
+          <span className="timeline-group-verb">Used</span>
+          <span className="timeline-group-count">{count}</span>
+          <span className="timeline-group-title">{count === 1 ? 'tool' : 'tools'}</span>
         </span>
-        <span className="activity-title">Activity</span>
-        <span className="activity-summary">
-          {summary || `${parts.length} step${parts.length === 1 ? '' : 's'}`}
-        </span>
-        <Icon name="expand_more" className={`sm activity-chevron${open ? ' is-open' : ''}`} />
+        <TimelineChevron open={open} />
       </button>
-      {open ? <div className="activity-body">{parts.map((part) => <ActivityRow key={part.id} part={part} />)}</div> : null}
+      {open ? (
+        <div className="timeline-group-body">
+          {parts.map((part) => (
+            <ActivityRow key={part.id} part={part} />
+          ))}
+        </div>
+      ) : null}
     </div>
   )
 }
 
-function ReasoningGroup({ parts }: { parts: UiPart[] }) {
-  const text = parts.map((part) => part.text ?? '').filter(Boolean).join('\n\n').trim()
+/** OpenCode's Thought/Thinking disclosure; reads Thinking while the model is streaming it. */
+function ReasoningGroup({ parts, thinking }: { parts: UiPart[]; thinking: boolean }) {
+  const [open, setOpen] = useState(false)
+  const text = parts
+    .map((part) => part.text ?? '')
+    .filter(Boolean)
+    .join('\n\n')
+    .trim()
   if (!text) return null
+  const latest = parts[parts.length - 1]
+  const heading = reasoningHeading(latest?.text)
+  const steps = parts.length
+  const durationMs = parts.reduce((total, part) => {
+    if (part.created == null || part.completed == null || part.completed < part.created) return total
+    return total + (part.completed - part.created)
+  }, 0)
+  const duration = !thinking && durationMs >= 1000 ? formatElapsed(durationMs) : null
   return (
-    <details className="reasoning-group">
-      <summary>
-        <Icon name="psychology" className="sm" />
-        <span>Thought</span>
-        <span className="reasoning-meta">{parts.length > 1 ? `${parts.length} steps` : '1 step'}</span>
-        <Icon name="expand_more" className="sm reasoning-chevron" />
-      </summary>
-      <div className="reasoning-body">{text}</div>
-    </details>
+    <div className={`timeline-group timeline-group-reasoning${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        className="timeline-group-head"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+      >
+        <span className="timeline-group-label">
+          {thinking ? <span className="text-shimmer">Thinking</span> : <span className="timeline-group-verb">Thought</span>}
+          {heading ? (
+            <span className="timeline-group-heading">{thinking ? `- ${heading}` : heading}</span>
+          ) : null}
+          {!thinking && steps > 1 ? <span className="timeline-group-meta">· {steps} steps</span> : null}
+          {duration ? <span className="timeline-group-meta">· {duration}</span> : null}
+        </span>
+        <TimelineChevron open={open} />
+      </button>
+      {open ? (
+        <div className="timeline-group-body">
+          {parts.map((part) =>
+            part.text ? (
+              <div key={part.id} className="thought-text">
+                <Markdown text={part.text} />
+              </div>
+            ) : null,
+          )}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
-function AssistantParts({ parts }: { parts: UiPart[] }) {
+function AssistantParts({ parts, busy }: { parts: UiPart[]; busy: boolean }) {
   const blocks = useMemo(() => {
     const out: Array<{ kind: 'text'; part: UiPart } | { kind: 'tools'; parts: UiPart[] } | { kind: 'reasoning'; parts: UiPart[] }> = []
     for (const part of parts) {
@@ -145,10 +185,12 @@ function AssistantParts({ parts }: { parts: UiPart[] }) {
         if (last?.kind === 'tools') last.parts.push(part)
         else out.push({ kind: 'tools', parts: [part] })
       } else if (part.type === 'reasoning') {
+        if (!(part.text ?? '').trim()) continue
         const last = out[out.length - 1]
         if (last?.kind === 'reasoning') last.parts.push(part)
         else out.push({ kind: 'reasoning', parts: [part] })
       } else if (part.type === 'text') {
+        if (!(part.text ?? '').trim()) continue
         out.push({ kind: 'text', part })
       }
     }
@@ -157,11 +199,33 @@ function AssistantParts({ parts }: { parts: UiPart[] }) {
 
   return (
     <div className="message-parts">
-      {blocks.map((block) => {
-        if (block.kind === 'tools') return <ActivityGroup key={block.parts[0]?.id ?? 'tools'} parts={block.parts} />
-        if (block.kind === 'reasoning') return <ReasoningGroup key={block.parts[0]?.id ?? 'reasoning'} parts={block.parts} />
+      {blocks.map((block, index) => {
+        const last = index === blocks.length - 1
+        if (block.kind === 'tools') {
+          return <ActivityGroup key={block.parts[0]?.id ?? 'tools'} parts={block.parts} />
+        }
+        if (block.kind === 'reasoning') {
+          const latest = block.parts[block.parts.length - 1]
+          const thinking = busy && last && latest?.completed === undefined
+          return (
+            <ReasoningGroup
+              key={block.parts[0]?.id ?? 'reasoning'}
+              parts={block.parts}
+              thinking={thinking}
+            />
+          )
+        }
         return block.part.text ? <Markdown key={block.part.id} text={block.part.text} /> : null
       })}
+    </div>
+  )
+}
+
+/** OpenCode's live turn status line ("Working", "Waiting for approval", …). */
+function TurnStatus({ label }: { label: string }) {
+  return (
+    <div className="turn-status" role="status">
+      <span className="text-shimmer">{label}</span>
     </div>
   )
 }
@@ -354,41 +418,29 @@ function AssistantMessage({
   message,
   parts,
   busy,
-  showIdentity,
+  continuation,
+  statusLabel,
   onRevertMessage,
 }: {
   message: UiMessage
   parts: UiPart[]
   busy: boolean
-  showIdentity: boolean
+  continuation: boolean
+  statusLabel?: string | null
   onRevertMessage?: (id: string) => void
 }) {
   const text = replyText(parts)
   return (
-    <div className={`message message-assistant${showIdentity ? '' : ' is-continuation'}`}>
-      {showIdentity ? (
-        <div className="assistant-identity">
-          <span className="assistant-avatar" aria-hidden="true">
-            <img src="/icon/32.png" alt="" />
-          </span>
-          <span>agent</span>
-        </div>
-      ) : null}
-      <AssistantParts parts={parts} />
-      {busy && !text ? (
-        <div className="typing-indicator" aria-label="The agent is working">
-          <span />
-          <span />
-          <span />
-        </div>
-      ) : null}
+    <div className={`message message-assistant${continuation ? ' is-continuation' : ''}`}>
+      <AssistantParts parts={parts} busy={busy} />
       {message.error ? (
         <div className="message-error" role="alert">
           <Icon name="error" className="sm" />
           <span>{message.error.message ?? 'The run failed.'}</span>
         </div>
       ) : null}
-      {text || onRevertMessage ? (
+      {statusLabel ? <TurnStatus label={statusLabel} /> : null}
+      {!busy && (text || onRevertMessage) ? (
         <div className="assistant-actions">
           {text ? (
             <IconButton icon="content_copy" label="Copy reply" variant="ghost" size="sm" onClick={() => void copy(text)} />
@@ -419,6 +471,7 @@ export function ChatFeed({
   revert = null,
   sideAnswer = null,
   compacting = false,
+  waiting = null,
   onRetry,
   onDismissError,
   onSuggestion,
@@ -441,6 +494,7 @@ export function ChatFeed({
   revert?: { count: number; files?: FileDiffInfo[] } | null
   sideAnswer?: SideAnswerState | null
   compacting?: boolean
+  waiting?: 'approval' | 'answer' | null
   onRetry?: () => void
   onDismissError?: () => void
   onSuggestion?: (text: string) => void
@@ -490,6 +544,14 @@ export function ChatFeed({
     !busy &&
     !error
   const lastMessage = messages[messages.length - 1]
+  const lastIsAssistant = lastMessage?.role === 'assistant'
+  const statusLabel =
+    waiting === 'approval'
+      ? 'Waiting for approval'
+      : waiting === 'answer'
+        ? 'Waiting for your answer'
+        : 'Working'
+  const showWorking = busy && !compacting
   // A failed run is already shown on its assistant message. Do not repeat the
   // same failure as a second banner at the bottom of the feed.
   const showGlobalError =
@@ -557,17 +619,25 @@ export function ChatFeed({
                   />
                 )
               }
+              const isLast = index === messages.length - 1
+              const active = busy && isLast
               return (
                 <AssistantMessage
                   key={message.id}
                   message={message}
                   parts={messageParts}
-                  busy={busy && index === messages.length - 1}
-                  showIdentity={messages[index - 1]?.role !== 'assistant'}
+                  busy={active}
+                  continuation={messages[index - 1]?.role === 'assistant'}
+                  statusLabel={active && !compacting ? statusLabel : null}
                   onRevertMessage={onRevertMessage}
                 />
               )
             })}
+            {showWorking && !lastIsAssistant && !hasPending ? (
+              <div className="message message-assistant">
+                <TurnStatus label={statusLabel} />
+              </div>
+            ) : null}
             {revert ? <RevertBanner count={revert.count} files={revert.files} onRedo={onRedo} /> : null}
             {pendingPrompts.map((item) =>
               item.type === 'user' ? (
@@ -595,11 +665,15 @@ export function ChatFeed({
                 pending
               />
             ) : null}
+            {showWorking && !lastIsAssistant && hasPending ? (
+              <div className="message message-assistant">
+                <TurnStatus label={statusLabel} />
+              </div>
+            ) : null}
             {sideAnswer ? <SideAnswerCard answer={sideAnswer} onDismiss={onDismissSideAnswer} /> : null}
             {compacting ? (
-              <div className="compaction-row" role="status">
-                <span className="ui-spinner" aria-hidden="true" />
-                <span>Compacting conversation…</span>
+              <div className="turn-status" role="status">
+                <span className="text-shimmer">Compacting</span>
               </div>
             ) : null}
             {showGlobalError ? (

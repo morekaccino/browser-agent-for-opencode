@@ -4,9 +4,11 @@ import {
   cleanUserText,
   countRevertedUserMessages,
   filterVisibleMessages,
+  formatElapsed,
   isBuiltinCommand,
   mapInboxItems,
   mergeCommands,
+  reasoningHeading,
   restoreAttachments,
 } from '../../entrypoints/sidepanel/chat/session-helpers'
 
@@ -75,6 +77,16 @@ describe('session helpers', () => {
     expect(countRevertedUserMessages(messages, 'm3')).toBe(1)
     expect(countRevertedUserMessages(messages, 'm1')).toBe(2)
     expect(countRevertedUserMessages(messages, null)).toBe(0)
+  })
+
+  it('formats opencode-style elapsed durations and thought headings', () => {
+    expect(formatElapsed(400)).toBe('0s')
+    expect(formatElapsed(4_000)).toBe('4s')
+    expect(formatElapsed(65_000)).toBe('1m 5s')
+    expect(formatElapsed(3_720_000)).toBe('1h 2m')
+    expect(reasoningHeading('\n## **Plan** the fix\nmore')).toBe('Plan the fix')
+    expect(reasoningHeading('x'.repeat(90))).toHaveLength(72)
+    expect(reasoningHeading('')).toBe('')
   })
 
   it('merges built-in commands with server commands, letting server commands override', () => {
