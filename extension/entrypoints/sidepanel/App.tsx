@@ -159,7 +159,11 @@ export default function App() {
     void settings.includePageContext.setValue(value)
   }
 
-  const send = async (text: string, files: AttachedFile[] = []): Promise<boolean> => {
+  const send = async (
+    text: string,
+    files: AttachedFile[] = [],
+    delivery: 'steer' | 'queue' = 'steer',
+  ): Promise<boolean> => {
     setContextError(null)
     const targetWindowId = windowId ?? (await refreshWindowId())
     if (targetWindowId == null) {
@@ -174,7 +178,7 @@ export default function App() {
     }
     const slash = parseSlashCommand(text)
     if (slash && opencode.commands.some((command) => command.name === slash.name)) {
-      return opencode.runCommand(text, files)
+      return opencode.runCommand(text, files, delivery)
     }
 
     let system: string | undefined
@@ -243,7 +247,7 @@ export default function App() {
           .join('\n\n')
       }
     }
-    return opencode.send(text, { system, files: [...files, ...contextFiles] })
+    return opencode.send(text, { system, files: [...files, ...contextFiles], delivery })
   }
 
   if (consentVersion == null || onboardingComplete == null) {

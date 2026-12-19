@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AttachedFile } from '../attachments'
-import type { MentionAgentOption, ModelOption, SkillOption } from '../useOpencode'
+import type { DraftPatch, MentionAgentOption, ModelOption, SkillOption } from '../useOpencode'
 import type { LayoutMode } from '../design/useLayoutMode'
 import { Chip, IconButton } from '../design/primitives'
 import { ModelSheet } from './ModelSheet'
@@ -81,6 +81,7 @@ export function ComposerDock({
   onVariantChange,
   onSend,
   onStop,
+  draftPatch,
   mode,
 }: {
   disabled: boolean
@@ -102,8 +103,9 @@ export function ComposerDock({
   onAgentChange: (value: string) => void
   variant: string | null
   onVariantChange: (value: string | null) => void
-  onSend: (text: string, files: AttachedFile[]) => Promise<boolean>
+  onSend: (text: string, files: AttachedFile[], delivery: 'steer' | 'queue') => Promise<boolean>
   onStop: () => void
+  draftPatch?: DraftPatch | null
   mode: LayoutMode
 }) {
   const [text, setText] = useState(() => readDraft(draftKey(sessionId))?.text ?? '')
@@ -119,6 +121,10 @@ export function ComposerDock({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const sessionRef = useRef<string | null | undefined>(undefined)
+  const appliedPatchRef = useRef(0)
+  const restoredRecords = useRef(
+    new Map<string, { text: string; files: AttachedFile[]; hadExistingText: boolean }>(),
+  )
   const latestRef = useRef({ text, files })
   latestRef.current = { text, files }
 
@@ -267,6 +273,48 @@ export function ComposerDock({
     })
   }
 
+  useEffect(() => {
+    if (!draftPatch || draftPatch.sessionId !== sessionId) return
+    if (draftPatch.nonce <= appliedPatchRef.current) return
+    appliedPatchRef.current = draftPatch.nonce
+    const before = latestRef.current
+    if (draftPatch.kind === 'restore') {
+      const hadExistingText = before.text.length > 0
+      const insertedText = draftPatch.text
+      const nextText = insertedText ? (before.text ? `${before.text}\n\n${insertedText}` : insertedText) : before.text
+      const nextFiles = [...before.files, ...draftPatch.files]
+      setText(nextText)
+      setFiles(nextFiles)
+      setCursor(nextText.length)
+      setSuggestDismissed(false)
+      restoredRecords.current.set(sessionId, { text: insertedText, files: draftPatch.files, hadExistingText })
+      focusAt(nextText.length)
+      return
+    }
+    const record = restoredRecords.current.get(sessionId)
+    if (!record) return
+    restoredRecords.current.delete(sessionId)
+    let nextText = before.text
+    let removedText = false
+    if (record.text && nextText.endsWith(record.text)) {
+      nextText = nextText.slice(0, nextText.length - record.text.length)
+      if (record.hadExistingText && nextText.endsWith('\n\n')) nextText = nextText.slice(0, -2)
+      removedText = true
+    }
+    let nextFiles = before.files
+    for (let i = record.files.length - 1; i >= 0; i--) {
+      const file = record.files[i]
+      if (!file) continue
+      if (nextFiles[nextFiles.length - 1] !== file) break
+      nextFiles = nextFiles.slice(0, -1)
+    }
+    if (removedText) {
+      setText(nextText)
+      setCursor(nextText.length)
+    }
+    if (nextFiles !== before.files) setFiles(nextFiles)
+  }, [draftPatch, sessionId])
+
   const pickCommand = (name: string) => {
     const next = `/${name} `
     setText(next)
@@ -303,16 +351,16 @@ export function ComposerDock({
     if (attachments.length > 0) setFiles((previous) => [...previous, ...attachments])
   }
 
-  const submit = async () => {
+  const submit = async (delivery: 'steer' | 'queue' = 'steer') => {
     const trimmed = text.trim()
-    if ((!trimmed && files.length === 0) || disabled || busy || submitting) return
+    if ((!trimmed && files.length === 0) || disabled || submitting) return
     const sendingFiles = files
     setText('')
     setCursor(0)
     setFiles([])
     setSuggestDismissed(false)
     setSubmitting(true)
-    const ok = await onSend(trimmed, sendingFiles)
+    const ok = await onSend(trimmed, sendingFiles, delivery)
     setSubmitting(false)
     if (!ok) {
       setText(trimmed)
@@ -399,9 +447,19 @@ export function ComposerDock({
           rows={1}
           className="composer-input"
           aria-label="Message"
-          placeholder={disabled ? 'Connect opencode to start' : 'Ask anything… (/ commands · @ skills)'}
+          placeholder={
+            disabled
+              ? 'Connect opencode to start'
+              : busy
+                ? 'Steer the active run… (Ctrl+Enter to queue)'
+                : 'Ask anything… (/ commands · @ skills)'
+          }
           disabled={disabled}
-          title="Enter to send · Shift+Enter for a new line · / commands · @ skills and agents · ⌘K to focus · Esc to stop while working"
+          title={
+            busy
+              ? 'Enter to steer · Ctrl+Enter to queue · Shift+Enter for a new line · Esc to stop'
+              : 'Enter to send · Shift+Enter for a new line · / commands · @ skills and agents · ⌘K to focus · Esc to stop while working'
+          }
           onSelect={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
           onClick={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
           onChange={(event) => {
@@ -436,7 +494,7 @@ export function ComposerDock({
                 setSuggestIndex((activeSuggestIndex - 1 + suggestions.length) % suggestions.length)
                 return
               }
-              if (event.key === 'Tab' || event.key === 'Enter') {
+              if (event.key === 'Tab' || (event.key === 'Enter' && !event.ctrlKey && !event.metaKey)) {
                 event.preventDefault()
                 const suggestion = suggestions[activeSuggestIndex]
                 if (suggestion) pickSuggestion(suggestion)
@@ -455,7 +513,8 @@ export function ComposerDock({
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
-              void submit()
+              const queue = (event.ctrlKey || event.metaKey) && !event.altKey
+              void submit(queue ? 'queue' : 'steer')
             }
           }}
         />
@@ -522,18 +581,27 @@ export function ComposerDock({
             onClick={() => setOptionsOpen(true)}
           />
 
+          {busy && (text.trim().length > 0 || files.length > 0) ? (
+            <IconButton
+              icon="schedule_send"
+              label="Queue message (Ctrl+Enter)"
+              variant="ghost"
+              className="composer-queue"
+              disabled={disabled || submitting}
+              onClick={() => void submit('queue')}
+            />
+          ) : null}
+          <IconButton
+            icon="send"
+            label={busy ? 'Steer the active run (Enter)' : 'Send message'}
+            variant="filled"
+            className="composer-send"
+            disabled={disabled || (!text.trim() && files.length === 0) || submitting}
+            onClick={() => void submit('steer')}
+          />
           {busy ? (
             <IconButton icon="stop" label="Stop" variant="tonal" className="composer-stop" onClick={onStop} />
-          ) : (
-            <IconButton
-              icon="send"
-              label="Send message"
-              variant="filled"
-              className="composer-send"
-              disabled={disabled || (!text.trim() && files.length === 0)}
-              onClick={() => void submit()}
-            />
-          )}
+          ) : null}
         </div>
       </div>
 

@@ -5,8 +5,11 @@ import type {
   FormInfo,
   ModelInfo,
   PermissionRequest,
+  SessionInboxDelivery,
+  SessionInboxInfo,
   SessionInfo,
   SessionMessageInfo,
+  SessionRevert,
   TokenUsageInfo,
   V2Event,
 } from '@opencode/client'
@@ -19,7 +22,35 @@ import {
   windowForSession,
 } from '../../lib/routing'
 import { settings } from '../../lib/settings'
+import type { AttachedFile } from './attachments'
+import {
+  cleanUserText,
+  countRevertedUserMessages,
+  filterVisibleMessages,
+  isBuiltinCommand,
+  mapInboxItems,
+  mergeCommands,
+  restoreAttachments,
+  type PendingPromptItem,
+} from './chat/session-helpers'
 import { callBackground, getWindowId } from './rpc'
+
+export type { PendingPromptItem } from './chat/session-helpers'
+
+export interface RestoredPrompt {
+  text: string
+  files: AttachedFile[]
+}
+
+export type DraftPatch =
+  | { kind: 'restore'; nonce: number; sessionId: string; text: string; files: AttachedFile[] }
+  | { kind: 'undo-restore'; nonce: number; sessionId: string }
+
+export interface SideAnswerState {
+  question: string
+  answer: string | null
+  error?: string
+}
 
 export type SessionRunStatus = 'idle' | 'busy' | 'retry'
 
@@ -254,7 +285,7 @@ function adaptMessages(rows: SessionMessageInfo[]): {
   for (const row of rows) {
     if (row.type === 'user') {
       const list: UiPart[] = []
-      const text = (row.text ?? '').replace(/<browser-context>[\s\S]*?<\/browser-context>\s*/g, '').trim()
+      const text = cleanUserText(row.text)
       if (text) list.push({ id: `${row.id}:text`, type: 'text', text })
       for (const [index, file] of (row.files ?? []).entries()) {
         const uri = file.source?.type === 'uri' ? file.source.uri : undefined
@@ -318,6 +349,17 @@ function adaptMessages(rows: SessionMessageInfo[]): {
   return { messages, parts }
 }
 
+/** Remember the editable prompt behind each delivered user message. */
+function collectRestorablePrompts(rows: SessionMessageInfo[], target: Map<string, RestoredPrompt>): void {
+  for (const row of rows) {
+    if (row.type !== 'user') continue
+    target.set(row.id, {
+      text: cleanUserText(row.text),
+      files: restoreAttachments(row.files as unknown as Parameters<typeof restoreAttachments>[0]),
+    })
+  }
+}
+
 export function useOpencode(
   serverUrl: string,
   auth: { username: string; password: string } | null,
@@ -352,6 +394,11 @@ export function useOpencode(
   const [sessionCost, setSessionCost] = useState(0)
   const [models, setModels] = useState<ModelOption[]>([])
   const [pendingSend, setPendingSend] = useState<{ text: string; files: string[] } | null>(null)
+  const [pendingPrompts, setPendingPrompts] = useState<PendingPromptItem[]>([])
+  const [revert, setRevert] = useState<SessionRevert | null>(null)
+  const [sideAnswer, setSideAnswer] = useState<SideAnswerState | null>(null)
+  const [compacting, setCompacting] = useState(false)
+  const [draftPatch, setDraftPatch] = useState<DraftPatch | null>(null)
   const [commands, setCommands] = useState<{ name: string; description?: string }[]>([])
   const [skills, setSkills] = useState<SkillOption[]>([])
   const [agents, setAgents] = useState<{ id: string; name: string; description?: string }[]>([])
@@ -363,6 +410,17 @@ export function useOpencode(
 
   const currentIdRef = useRef<string | null>(null)
   currentIdRef.current = currentId
+
+  const messagesRef = useRef<UiMessage[]>([])
+  messagesRef.current = messages
+
+  const inboxRef = useRef<PendingPromptItem[]>([])
+  const inboxKeyRef = useRef('[]')
+  const inboxEpoch = useRef(0)
+  const revertRef = useRef<SessionRevert | null>(null)
+  const revertKeyRef = useRef('null')
+  const restoreMap = useRef(new Map<string, RestoredPrompt>())
+  const draftNonce = useRef(0)
 
   const modelsRef = useRef<ModelOption[]>([])
   modelsRef.current = models
@@ -607,6 +665,7 @@ export function useOpencode(
           )
           if (currentIdRef.current !== sessionId || token !== loadToken.current) return
           if (messagesSession.current !== sessionId) return
+          collectRestorablePrompts(result.data, restoreMap.current)
           const adapted = adaptMessages([...result.data].reverse())
           // A tail refresh must not throw away history that was loaded by the
           // initial full page-through. Replace the messages that changed and
@@ -619,6 +678,9 @@ export function useOpencode(
           return
         }
 
+        // Block tail refreshes while the full page-through is in flight so an
+        // older response cannot overwrite a newer tail.
+        messagesSession.current = null
         const all: SessionMessageInfo[] = []
         let cursor: string | undefined
         for (let page = 0; page < 10; page++) {
@@ -632,6 +694,8 @@ export function useOpencode(
         }
         if (currentIdRef.current !== sessionId || token !== loadToken.current) return
         const adapted = adaptMessages(all)
+        restoreMap.current = new Map()
+        collectRestorablePrompts(all, restoreMap.current)
         messagesSession.current = sessionId
         setMessages(adapted.messages)
         setParts(adapted.parts)
@@ -640,6 +704,7 @@ export function useOpencode(
         // stale transcript and let later tail refreshes fill the feed.
         if (!options.tail && currentIdRef.current === sessionId && token === loadToken.current) {
           messagesSession.current = sessionId
+          restoreMap.current = new Map()
           setMessages([])
           setParts({})
         }
@@ -648,16 +713,75 @@ export function useOpencode(
     [client],
   )
 
+  const commitInbox = useCallback((items: PendingPromptItem[]) => {
+    const key = JSON.stringify(
+      items.map((item) => [item.id, item.type, item.delivery, item.text, item.files, item.createdAt]),
+    )
+    if (key === inboxKeyRef.current) return
+    inboxKeyRef.current = key
+    inboxRef.current = items
+    setPendingPrompts(items)
+  }, [])
+
+  const applyInbox = useCallback(
+    (sessionId: string, rows: readonly SessionInboxInfo[], epoch = inboxEpoch.current) => {
+      if (currentIdRef.current !== sessionId || epoch !== inboxEpoch.current) return
+      commitInbox(mapInboxItems(rows as unknown as Parameters<typeof mapInboxItems>[0]))
+    },
+    [commitInbox],
+  )
+
+  const loadInbox = useCallback(
+    async (sessionId: string) => {
+      if (currentIdRef.current !== sessionId) return
+      const epoch = inboxEpoch.current
+      try {
+        const rows = await client.session.inbox.list(
+          { sessionID: sessionId },
+          { signal: AbortSignal.timeout(10000) },
+        )
+        applyInbox(sessionId, rows ?? [], epoch)
+      } catch {
+        /* inbox endpoint unavailable; next tick retries */
+      }
+    },
+    [client, applyInbox],
+  )
+
+  const applyRevert = useCallback((sessionId: string | null, next: SessionRevert | null | undefined) => {
+    if (!sessionId || currentIdRef.current !== sessionId) return
+    const value = next ?? null
+    const key = JSON.stringify(value)
+    if (key === revertKeyRef.current) return
+    revertKeyRef.current = key
+    revertRef.current = value
+    setRevert(value)
+  }, [])
+
   useEffect(() => {
     setLastError(null)
     messagesSession.current = null
+    restoreMap.current = new Map()
+    inboxKeyRef.current = '[]'
+    inboxRef.current = []
+    setPendingPrompts([])
+    revertKeyRef.current = 'null'
+    revertRef.current = null
+    setRevert(null)
+    setSideAnswer(null)
+    setCompacting(false)
     if (!currentId) {
       setMessages([])
       setParts({})
       return
     }
     void loadMessages(currentId)
-  }, [currentId, loadMessages])
+    void loadInbox(currentId)
+    void client.session
+      .get({ sessionID: currentId }, { signal: AbortSignal.timeout(8000) })
+      .then((session) => applyRevert(currentId, session.revert))
+      .catch(() => {})
+  }, [currentId, loadMessages, loadInbox, applyRevert, client])
 
   const scheduleRefresh = useCallback(
     (sessionId: string) => {
@@ -670,6 +794,24 @@ export function useOpencode(
     },
     [loadMessages],
   )
+
+  const pushDraftPatch = useCallback((sessionId: string, text: string, files: AttachedFile[] = []) => {
+    const nonce = ++draftNonce.current
+    setDraftPatch({ kind: 'restore', nonce, sessionId, text, files })
+  }, [])
+
+  const takeBackRestoredDraft = useCallback((sessionId: string) => {
+    const nonce = ++draftNonce.current
+    setDraftPatch({ kind: 'undo-restore', nonce, sessionId })
+  }, [])
+
+  const spliceCommittedRevert = useCallback((sessionId: string, boundary: string | null | undefined) => {
+    if (!boundary || currentIdRef.current !== sessionId) return
+    setMessages((previous) => {
+      const index = previous.findIndex((message) => message.id === boundary)
+      return index === -1 ? previous : previous.slice(0, index)
+    })
+  }, [])
 
   // ---- pending permissions + forms --------------------------------------------------------
   useEffect(() => {
@@ -832,11 +974,16 @@ export function useOpencode(
     let cancelled = false
     const tick = async () => {
       try {
-        const [active, session] = await Promise.all([
+        const epoch = inboxEpoch.current
+        const [active, session, inbox] = await Promise.all([
           client.session.active({ signal: AbortSignal.timeout(8000) }),
           client.session.get({ sessionID: currentId }, { signal: AbortSignal.timeout(8000) }),
+          client.session
+            .inbox.list({ sessionID: currentId }, { signal: AbortSignal.timeout(8000) })
+            .catch(() => null),
         ])
-        if (cancelled) return
+        if (cancelled || currentIdRef.current !== currentId) return
+        if (inbox) applyInbox(currentId, inbox, epoch)
         const running = Boolean((active as Record<string, unknown> | undefined)?.[currentId])
         const idle = typeof session.time?.idle === 'number' && session.time.idle >= session.time.updated
         if (running) {
@@ -844,6 +991,7 @@ export function useOpencode(
         } else if (idle) {
           const wasActive = statusesRef.current[currentId] !== 'idle'
           setStatuses((prev) => (prev[currentId] === 'idle' ? prev : { ...prev, [currentId]: 'idle' }))
+          setCompacting(false)
           // A missed completion event must not leave the transcript one reply
           // behind; refresh once when the session becomes idle.
           if (wasActive) scheduleRefresh(currentId)
@@ -858,11 +1006,25 @@ export function useOpencode(
       cancelled = true
       clearInterval(timer)
     }
-  }, [health, client, currentId, scheduleRefresh])
+  }, [health, client, currentId, scheduleRefresh, applyInbox])
+
+  const visibleMessages = useMemo(
+    () => filterVisibleMessages(messages, revert?.messageID),
+    [messages, revert?.messageID],
+  )
+  const revertedUserCount = useMemo(
+    () => countRevertedUserMessages(messages, revert?.messageID),
+    [messages, revert?.messageID],
+  )
+  const canUndo = useMemo(() => {
+    const delivered = visibleMessages.some((message) => message.role === 'user')
+    const pending = pendingPrompts.some((item) => item.type === 'user' && item.text.trim())
+    return delivered || pending
+  }, [visibleMessages, pendingPrompts])
 
   const contextUsage = useMemo<ContextUsage | null>(() => {
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index]
+    for (let index = visibleMessages.length - 1; index >= 0; index--) {
+      const message = visibleMessages[index]
       if (message?.role !== 'assistant' || !message.tokens) continue
       const usage = message.tokens
       const total =
@@ -877,7 +1039,7 @@ export function useOpencode(
       return { tokens: total, limit }
     }
     return null
-  }, [messages, models])
+  }, [visibleMessages, models])
 
   // ---- event stream ------------------------------------------------------------------------
   useEffect(() => {
@@ -925,6 +1087,15 @@ export function useOpencode(
           scheduleAgentsRefresh()
           scheduleCommandsRefresh()
           scheduleSkillsRefresh()
+          if (currentIdRef.current) {
+            const id = currentIdRef.current
+            void loadInbox(id)
+            scheduleRefresh(id)
+            void client.session
+              .get({ sessionID: id }, { signal: AbortSignal.timeout(8000) })
+              .then((session) => applyRevert(id, session.revert))
+              .catch(() => {})
+          }
           break
         }
         case 'model.updated':
@@ -1025,9 +1196,52 @@ export function useOpencode(
           if (data.sessionID === currentIdRef.current && typeof data.cost === 'number') setSessionCost(data.cost)
           break
         }
+        case 'session.revert.staged': {
+          if (data.sessionID === currentIdRef.current) applyRevert(data.sessionID, data.revert as SessionRevert)
+          break
+        }
+        case 'session.revert.cleared': {
+          if (data.sessionID === currentIdRef.current) applyRevert(data.sessionID, null)
+          break
+        }
+        case 'session.revert.committed': {
+          if (data.sessionID === currentIdRef.current) {
+            applyRevert(data.sessionID, null)
+            void loadMessages(data.sessionID)
+          }
+          break
+        }
+        case 'session.inbox.enqueued':
+        case 'session.inbox.cancelled':
+        case 'session.inbox.delivery.changed': {
+          if (data.sessionID === currentIdRef.current) void loadInbox(data.sessionID)
+          break
+        }
         case 'session.inbox.delivered': {
           if (data.sessionID === currentIdRef.current) {
             setPendingSend(null)
+            void loadInbox(data.sessionID)
+            scheduleRefresh(data.sessionID)
+          }
+          break
+        }
+        case 'session.compaction.started': {
+          if (data.sessionID) {
+            if (data.sessionID === currentIdRef.current) setCompacting(true)
+            scheduleRefresh(data.sessionID)
+          }
+          break
+        }
+        case 'session.compaction.ended':
+        case 'session.compaction.failed': {
+          if (data.sessionID) {
+            if (data.sessionID === currentIdRef.current) {
+              setCompacting(false)
+              if (event.type === 'session.compaction.failed') {
+                const message = data.error?.message ?? data.message
+                if (typeof message === 'string' && message) setLastError(message)
+              }
+            }
             scheduleRefresh(data.sessionID)
           }
           break
@@ -1041,9 +1255,6 @@ export function useOpencode(
         case 'session.step.started':
         case 'session.step.ended':
         case 'session.step.streamed':
-        case 'session.compaction.started':
-        case 'session.compaction.ended':
-        case 'session.compaction.failed':
         case 'session.synthetic': {
           if (data.sessionID) scheduleRefresh(data.sessionID)
           break
@@ -1087,6 +1298,9 @@ export function useOpencode(
     refreshAgents,
     refreshCommands,
     refreshSkills,
+    loadInbox,
+    applyRevert,
+    loadMessages,
   ])
 
   // ---- actions -----------------------------------------------------------------------------
@@ -1132,13 +1346,283 @@ export function useOpencode(
     }
   }, [client, refreshSessions, windowId])
 
+  const stageRevert = useCallback(
+    async (sessionId: string, messageId: string): Promise<SessionRevert | null> => {
+      try {
+        // Rollback operations are rejected while a run is active, so stop the
+        // current execution first (the same sequence opencode's /undo uses).
+        await client.session
+          .interrupt({ sessionID: sessionId }, { signal: AbortSignal.timeout(10000) })
+          .catch(() => {})
+        await client.session
+          .wait({ sessionID: sessionId }, { signal: AbortSignal.timeout(60000) })
+          .catch(() => {})
+        if (currentIdRef.current === sessionId) {
+          setStatuses((prev) => (prev[sessionId] === 'idle' ? prev : { ...prev, [sessionId]: 'idle' }))
+        }
+        const result = await client.session.revert.stage(
+          { sessionID: sessionId, messageID: messageId },
+          { signal: AbortSignal.timeout(20000) },
+        )
+        applyRevert(sessionId, result)
+        return result
+      } catch (error) {
+        setLastError(errorMessage(error))
+        return null
+      }
+    },
+    [client, applyRevert],
+  )
+
+  const cancelPending = useCallback(
+    async (inboxID: string): Promise<boolean> => {
+      const id = currentIdRef.current
+      if (!id) return false
+      const previous = inboxRef.current
+      inboxEpoch.current += 1
+      commitInbox(previous.filter((item) => item.id !== inboxID))
+      try {
+        await client.session.inbox.cancel(
+          { sessionID: id, inboxID },
+          { signal: AbortSignal.timeout(10000) },
+        )
+        void loadInbox(id)
+        return true
+      } catch (error) {
+        setLastError(errorMessage(error))
+        inboxEpoch.current += 1
+        commitInbox(previous)
+        void loadInbox(id)
+        return false
+      }
+    },
+    [client, commitInbox, loadInbox],
+  )
+
+  const updatePendingDelivery = useCallback(
+    async (inboxID: string, delivery: SessionInboxDelivery): Promise<boolean> => {
+      const id = currentIdRef.current
+      if (!id) return false
+      const previous = inboxRef.current
+      inboxEpoch.current += 1
+      commitInbox(previous.map((item) => (item.id === inboxID ? { ...item, delivery } : item)))
+      try {
+        await client.session.inbox.update(
+          { sessionID: id, inboxID, delivery },
+          { signal: AbortSignal.timeout(10000) },
+        )
+        void loadInbox(id)
+        return true
+      } catch (error) {
+        setLastError(errorMessage(error))
+        inboxEpoch.current += 1
+        commitInbox(previous)
+        void loadInbox(id)
+        return false
+      }
+    },
+    [client, commitInbox, loadInbox],
+  )
+
+  const editMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      const id = currentIdRef.current
+      if (!id) return false
+      const pending = inboxRef.current.find((item) => item.id === messageId && item.type === 'user')
+      if (pending) {
+        if (!(await cancelPending(messageId))) return false
+        pushDraftPatch(id, pending.text, pending.restoreFiles)
+        return true
+      }
+      const staged = await stageRevert(id, messageId)
+      if (!staged) return false
+      const restored = restoreMap.current.get(messageId)
+      if (restored) pushDraftPatch(id, restored.text, restored.files)
+      return true
+    },
+    [cancelPending, pushDraftPatch, stageRevert],
+  )
+
+  const revertMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      const id = currentIdRef.current
+      if (!id) return false
+      const pending = inboxRef.current.find((item) => item.id === messageId)
+      if (pending) return cancelPending(messageId)
+      return (await stageRevert(id, messageId)) != null
+    },
+    [cancelPending, stageRevert],
+  )
+
+  const undo = useCallback(async (): Promise<boolean> => {
+    const id = currentIdRef.current
+    if (!id) {
+      setLastError('Open a session to undo')
+      return false
+    }
+    const visible = filterVisibleMessages(messagesRef.current, revertRef.current?.messageID)
+    const delivered = [...visible]
+      .reverse()
+      .find((message) => {
+        if (message.role !== 'user') return false
+        const restored = restoreMap.current.get(message.id)
+        return !restored || !!restored.text.trim() || restored.files.length > 0
+      })
+    const pending = [...inboxRef.current]
+      .filter((item) => item.type === 'user' && item.text.trim())
+      .sort((a, b) => b.createdAt - a.createdAt)[0]
+    const deliveredTime = delivered?.time?.created ?? -1
+    if (pending && pending.createdAt >= deliveredTime) return editMessage(pending.id)
+    if (delivered) return editMessage(delivered.id)
+    setLastError('Nothing to undo')
+    return false
+  }, [editMessage])
+
+  const redo = useCallback(async (): Promise<boolean> => {
+    const id = currentIdRef.current
+    if (!id || !revertRef.current?.messageID) {
+      setLastError('Nothing to redo')
+      return false
+    }
+    try {
+      await client.session.revert.clear({ sessionID: id }, { signal: AbortSignal.timeout(15000) })
+      applyRevert(id, null)
+      takeBackRestoredDraft(id)
+      return true
+    } catch (error) {
+      setLastError(errorMessage(error))
+      return false
+    }
+  }, [client, applyRevert, takeBackRestoredDraft])
+
+  const forkSession = useCallback(
+    async (fromMessageId?: string): Promise<boolean> => {
+      const id = currentIdRef.current
+      if (!id) {
+        setLastError('Open a session before forking')
+        return false
+      }
+      const restore = fromMessageId ? restoreMap.current.get(fromMessageId) : undefined
+      try {
+        const session = await client.session.fork(
+          { sessionID: id, ...(fromMessageId ? { before: fromMessageId } : {}) },
+          { signal: AbortSignal.timeout(20000) },
+        )
+        if (!session?.id) return false
+        const binding = await bindSessionToWindow(session.id)
+        if (binding !== 'ok') setLastError(bindErrorMessage(binding))
+        await refreshSessions()
+        setCurrentId(session.id)
+        if (restore) pushDraftPatch(session.id, restore.text, restore.files)
+        return true
+      } catch (error) {
+        setLastError(errorMessage(error))
+        return false
+      }
+    },
+    [client, refreshSessions, pushDraftPatch],
+  )
+
+  const compactSession = useCallback(
+    async (delivery: SessionInboxDelivery = 'steer'): Promise<boolean> => {
+      const id = currentIdRef.current
+      if (!id) {
+        setLastError('Open a session before compacting')
+        return false
+      }
+      try {
+        await client.session.compact(
+          { sessionID: id, delivery },
+          { signal: AbortSignal.timeout(15000) },
+        )
+        await loadInbox(id)
+        return true
+      } catch (error) {
+        setLastError(errorMessage(error))
+        return false
+      }
+    },
+    [client, loadInbox],
+  )
+
+  const askSideQuestion = useCallback(
+    (question: string): boolean => {
+      const id = currentIdRef.current
+      if (!id) {
+        setLastError('Open a session before asking a side question')
+        return false
+      }
+      setSideAnswer({ question, answer: null })
+      void (async () => {
+        try {
+          const result = await client.session.generate(
+            { sessionID: id, prompt: question },
+            { signal: AbortSignal.timeout(180000) },
+          )
+          if (currentIdRef.current !== id) return
+          setSideAnswer({ question, answer: result?.text ?? '' })
+        } catch (error) {
+          if (currentIdRef.current !== id) return
+          setSideAnswer({ question, answer: null, error: errorMessage(error) })
+        }
+      })()
+      return true
+    },
+    [client],
+  )
+
+  const clearSideAnswer = useCallback(() => setSideAnswer(null), [])
+
   const runCommand = useCallback(
     async (
       raw: string,
       attachedFiles?: Array<{ mime: string; filename: string; dataUrl: string }>,
+      delivery: SessionInboxDelivery = 'steer',
     ): Promise<boolean> => {
       const parsed = parseSlashCommand(raw)
-      if (!parsed || !commands.some((command) => command.name === parsed.name)) return false
+      if (!parsed) return false
+      const remote = commands.some((command) => command.name === parsed.name)
+      if (!remote && isBuiltinCommand(parsed.name)) {
+        switch (parsed.name) {
+          case 'undo':
+            return undo()
+          case 'redo':
+            return redo()
+          case 'compact':
+            return compactSession(delivery)
+          case 'fork':
+            return forkSession()
+          case 'btw': {
+            const question = parsed.args.trim()
+            if (!question) {
+              setLastError('Ask a question after /btw')
+              return false
+            }
+            return askSideQuestion(question)
+          }
+          case 'rename': {
+            const title = parsed.args.trim()
+            const id = currentIdRef.current
+            if (!title) {
+              setLastError('Type /rename followed by a session title')
+              return false
+            }
+            if (!id) {
+              setLastError('Open a session before renaming it')
+              return false
+            }
+            try {
+              await client.session.update({ sessionID: id, title }, { signal: AbortSignal.timeout(10000) })
+              await refreshSessions()
+              return true
+            } catch (error) {
+              setLastError(errorMessage(error))
+              return false
+            }
+          }
+        }
+      }
+      if (!remote) return false
       let id = currentIdRef.current
       if (!id) {
         let creation = creatingSession.current
@@ -1165,18 +1649,10 @@ export function useOpencode(
       const attachNote = pendingAttachNotice.current === id ? BROWSER_ATTACH_NOTE : null
       if (attachNote) pendingAttachNotice.current = null
       setLastError(null)
-      setStatuses((prev) => ({ ...prev, [id]: 'busy' }))
+      const wasBusy = isRunActive(statusesRef.current[id])
+      if (!wasBusy) setStatuses((prev) => (prev[id] === 'busy' ? prev : { ...prev, [id]: 'busy' }))
+      let committedRevert = false
       try {
-        if (attachNote) {
-          // Commands cannot carry a synthetic block of their own, so queue the
-          // notice without resuming; the command starts the run that reads it.
-          await client.session
-            .synthetic(
-              { sessionID: id, text: attachNote, description: 'browser attachment', resume: false },
-              { signal: AbortSignal.timeout(20000) },
-            )
-            .catch(() => {})
-        }
         if (agent) {
           await client.session.switchAgent({ sessionID: id, agent }, { signal: AbortSignal.timeout(15000) })
         }
@@ -1193,27 +1669,68 @@ export function useOpencode(
             { signal: AbortSignal.timeout(15000) },
           )
         }
+        if (revertRef.current?.messageID) {
+          const boundary = revertRef.current.messageID
+          await client.session.revert.commit({ sessionID: id }, { signal: AbortSignal.timeout(15000) })
+          spliceCommittedRevert(id, boundary)
+          applyRevert(id, null)
+          committedRevert = true
+        }
+        if (attachNote) {
+          // Commands cannot carry a synthetic block of their own, so queue the
+          // notice without resuming; the command starts the run that reads it.
+          await client.session
+            .synthetic(
+              { sessionID: id, text: attachNote, description: 'browser attachment', resume: false, delivery },
+              { signal: AbortSignal.timeout(20000) },
+            )
+            .catch(() => {})
+        }
         await client.session.command(
           {
             sessionID: id,
             name: parsed.name,
             text: args,
+            delivery,
             ...(files.length > 0 ? { files } : {}),
             ...(mentions.agents.length > 0 ? { agents: mentions.agents } : {}),
             ...(mentions.skills.length > 0 ? { skills: mentions.skills } : {}),
           },
           { signal: AbortSignal.timeout(30000) },
         )
+        inboxEpoch.current += 1
         return true
       } catch (error) {
         setLastError(errorMessage(error))
-        setStatuses((prev) => ({ ...prev, [id]: 'idle' }))
+        if (!wasBusy) setStatuses((prev) => (prev[id] === 'idle' ? prev : { ...prev, [id]: 'idle' }))
         return false
       } finally {
-        if (currentIdRef.current === id) void loadMessages(id, { tail: true })
+        if (currentIdRef.current === id) {
+          void loadMessages(id, committedRevert ? {} : { tail: true })
+          void loadInbox(id)
+        }
       }
     },
-    [client, agent, model, variant, commands, skills, mentionAgents, newSession, loadMessages],
+    [
+      client,
+      agent,
+      model,
+      variant,
+      commands,
+      skills,
+      mentionAgents,
+      newSession,
+      loadMessages,
+      undo,
+      redo,
+      compactSession,
+      forkSession,
+      askSideQuestion,
+      refreshSessions,
+      applyRevert,
+      loadInbox,
+      spliceCommittedRevert,
+    ],
   )
 
   const setAgent = useCallback((name: string) => {
@@ -1253,8 +1770,13 @@ export function useOpencode(
   const send = useCallback(
     async (
       text: string,
-      opts?: { system?: string; files?: { mime: string; filename: string; dataUrl: string }[] },
+      opts?: {
+        system?: string
+        files?: { mime: string; filename: string; dataUrl: string }[]
+        delivery?: SessionInboxDelivery
+      },
     ): Promise<boolean> => {
+      const delivery = opts?.delivery ?? 'steer'
       if (!text.trim() && (opts?.files?.length ?? 0) === 0) return true
       let id = currentIdRef.current
       if (!id) {
@@ -1282,9 +1804,11 @@ export function useOpencode(
       const system = [attachNote, opts?.system].filter(Boolean).join('\n\n')
       setLastError(null)
       setPendingSend({ text, files: (opts?.files ?? []).map((file) => file.filename) })
-      setStatuses((prev) => ({ ...prev, [id]: 'busy' }))
+      const wasBusy = isRunActive(statusesRef.current[id])
+      if (!wasBusy) setStatuses((prev) => (prev[id] === 'busy' ? prev : { ...prev, [id]: 'busy' }))
       let promptText = text
       let contextInboxID: string | null = null
+      let committedRevert = false
       try {
         if (agent) {
           await client.session.switchAgent({ sessionID: id, agent }, { signal: AbortSignal.timeout(15000) })
@@ -1302,22 +1826,37 @@ export function useOpencode(
             { signal: AbortSignal.timeout(15000) },
           )
         }
+        if (revertRef.current?.messageID) {
+          const boundary = revertRef.current.messageID
+          await client.session.revert.commit({ sessionID: id }, { signal: AbortSignal.timeout(15000) })
+          spliceCommittedRevert(id, boundary)
+          applyRevert(id, null)
+          committedRevert = true
+        }
         if (system) {
-          try {
-            // resume:false queues the context without starting a run of its
-            // own. The prompt below starts one run that delivers the context
-            // first, then the user's message.
-            const context = await client.session.synthetic(
-              {
-                sessionID: id,
-                text: system,
-                description: attachNote ? 'browser attachment' : 'browser page context',
-                resume: false,
-              },
-              { signal: AbortSignal.timeout(20000) },
-            )
-            contextInboxID = context.id
-          } catch {
+          // A queued prompt should carry its context with it, so fold inline
+          // instead of admitting a separate synthetic item that could land
+          // while the current run is still working.
+          if (delivery === 'steer') {
+            try {
+              // resume:false queues the context without starting a run of its
+              // own. The prompt below starts one run that delivers the context
+              // first, then the user's message.
+              const context = await client.session.synthetic(
+                {
+                  sessionID: id,
+                  text: system,
+                  description: attachNote ? 'browser attachment' : 'browser page context',
+                  resume: false,
+                  delivery,
+                },
+                { signal: AbortSignal.timeout(20000) },
+              )
+              contextInboxID = context.id
+            } catch {
+              promptText = `<browser-context>\n${system}\n</browser-context>\n\n${text}`
+            }
+          } else {
             promptText = `<browser-context>\n${system}\n</browser-context>\n\n${text}`
           }
         }
@@ -1326,12 +1865,15 @@ export function useOpencode(
           {
             sessionID: id,
             text: promptText,
+            delivery,
             ...(files.length > 0 ? { files } : {}),
             ...(mentions.agents.length > 0 ? { agents: mentions.agents } : {}),
             ...(mentions.skills.length > 0 ? { skills: mentions.skills } : {}),
           },
           { signal: AbortSignal.timeout(120000) },
         )
+        inboxEpoch.current += 1
+        await loadInbox(id)
         return true
       } catch (error) {
         if (contextInboxID) {
@@ -1340,14 +1882,29 @@ export function useOpencode(
             .catch(() => {})
         }
         setLastError(errorMessage(error))
-        setStatuses((prev) => ({ ...prev, [id]: 'idle' }))
+        if (!wasBusy) setStatuses((prev) => (prev[id] === 'idle' ? prev : { ...prev, [id]: 'idle' }))
         return false
       } finally {
         setPendingSend(null)
-        if (currentIdRef.current === id) void loadMessages(id, { tail: true })
+        if (currentIdRef.current === id) {
+          void loadMessages(id, committedRevert ? {} : { tail: true })
+        }
       }
     },
-    [client, model, agent, variant, loadMessages, newSession, windowId, skills, mentionAgents],
+    [
+      client,
+      model,
+      agent,
+      variant,
+      loadMessages,
+      newSession,
+      windowId,
+      skills,
+      mentionAgents,
+      loadInbox,
+      applyRevert,
+      spliceCommittedRevert,
+    ],
   )
 
   const abort = useCallback(async () => {
@@ -1518,6 +2075,8 @@ export function useOpencode(
     [sessions, otherWindowSessions, currentId],
   )
 
+  const mergedCommands = useMemo(() => mergeCommands(commands), [commands])
+
   return {
     health,
     sessions: visibleSessions,
@@ -1525,7 +2084,7 @@ export function useOpencode(
     currentId,
     setCurrentId,
     selectSession,
-    messages,
+    messages: visibleMessages,
     parts,
     statuses,
     permissions,
@@ -1534,7 +2093,7 @@ export function useOpencode(
     contextUsage,
     models,
     refreshModels,
-    commands,
+    commands: mergedCommands,
     skills,
     agents,
     mentionAgents,
@@ -1549,6 +2108,23 @@ export function useOpencode(
     newSession,
     send,
     pendingSend,
+    pendingPrompts,
+    revert,
+    revertedUserCount,
+    canUndo,
+    sideAnswer,
+    compacting,
+    draftPatch,
+    undo,
+    redo,
+    editMessage,
+    revertMessage,
+    forkSession,
+    compactSession,
+    askSideQuestion,
+    clearSideAnswer,
+    updatePendingDelivery,
+    cancelPending,
     renameSession,
     deleteSession,
     runCommand,
