@@ -60,6 +60,8 @@ export const settings = {
   themeSeed: storage.defineItem<string>('local:themeSeed', { fallback: '#6750A4' }),
   /** Theme mode: follow the system or force light/dark. */
   themeMode: storage.defineItem<'auto' | 'light' | 'dark'>('local:themeMode', { fallback: 'auto' }),
+  /** Show a browser notification when a chat reply finishes or fails while the panel is unfocused. */
+  chatNotifications: storage.defineItem<boolean>('local:chatNotifications', { fallback: true }),
 }
 
 export const bridgeStatusItem = storage.defineItem<BridgeStatus>('local:bridgeStatus', {

@@ -127,6 +127,28 @@ export function mapInboxItems(rows: ReadonlyArray<RawInboxRow> | null | undefine
   return out
 }
 
+/** OpenCode-style compact elapsed duration: "4s", "1m 5s", "1h 2m". */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  if (total < 60) return `${total}s`
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`
+}
+
+/** First meaningful line of a thought, used as its collapsed summary heading. */
+export function reasoningHeading(text: string | null | undefined): string {
+  const line =
+    (text ?? '')
+      .split('\n')
+      .map((entry) => entry.trim())
+      .find(Boolean) ?? ''
+  const cleaned = line
+    .replace(/^#+\s*/, '')
+    .replace(/\*\*|__/g, '')
+    .trim()
+  return cleaned.length > 72 ? `${cleaned.slice(0, 71).trimEnd()}…` : cleaned
+}
+
 /** Hide messages at or after a staged revert boundary, matching opencode's client. */
 export function filterVisibleMessages<T extends { id: string }>(
   messages: T[],

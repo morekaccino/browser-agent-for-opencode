@@ -25,6 +25,20 @@ export default defineBackground(() => {
     /* older Chrome */
   }
 
+  // Clicking a chat-finished notification brings that window forward again.
+  browser.notifications?.onClicked?.addListener((id) => {
+    if (!id.startsWith('chat-')) return
+    const windowId = Number(id.split('-')[1])
+    try {
+      void browser.notifications?.clear?.(id)
+    } catch {
+      /* ignore */
+    }
+    if (Number.isInteger(windowId)) {
+      void browser.windows.update(windowId, { focused: true }).catch(() => {})
+    }
+  })
+
   browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     const msg = message as {
       kind?: string

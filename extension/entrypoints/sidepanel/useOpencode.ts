@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { OpenCode } from '@opencode/client'
+import { browser } from 'wxt/browser'
 import type {
   FormField,
   FormInfo,
@@ -205,6 +206,9 @@ export interface UiPart {
   text?: string
   tool?: string
   filename?: string
+  /** Reasoning timings used for OpenCode-style Thinking/Thought labels. */
+  created?: number
+  completed?: number
   state?: {
     status: string
     input?: unknown
@@ -244,6 +248,12 @@ function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message
   if (error && typeof error === 'object' && 'message' in error) return String((error as { message: unknown }).message)
   return String(error)
+}
+
+function sessionLabel(sessions: SessionInfo[], sessionID: string | null | undefined): string {
+  const session = sessionID ? sessions.find((entry) => entry.id === sessionID) : undefined
+  const title = (session?.title ?? '').trim()
+  return title && !title.startsWith('ses_') ? title : 'New session'
 }
 
 function supportsImages(model: ModelInfo): boolean {
@@ -306,7 +316,13 @@ function adaptMessages(rows: SessionMessageInfo[]): {
         continue
       }
       if (item.type === 'reasoning') {
-        list.push({ id: `${row.id}:${index}`, type: 'reasoning', text: item.text })
+        list.push({
+          id: `${row.id}:${index}`,
+          type: 'reasoning',
+          text: item.text,
+          created: item.time?.created,
+          completed: item.time?.completed,
+        })
         continue
       }
       if (item.type === 'tool') {
@@ -413,6 +429,8 @@ export function useOpencode(
 
   const messagesRef = useRef<UiMessage[]>([])
   messagesRef.current = messages
+  const sessionsRef = useRef<SessionInfo[]>([])
+  sessionsRef.current = sessions
 
   const inboxRef = useRef<PendingPromptItem[]>([])
   const inboxKeyRef = useRef('[]')
@@ -813,6 +831,44 @@ export function useOpencode(
     })
   }, [])
 
+  const notifyChatFinished = useCallback(
+    async (sessionId: string, outcome: 'done' | 'failed', error?: string) => {
+      try {
+        if (currentIdRef.current !== sessionId) return
+        if (!(await settings.chatNotifications.getValue())) return
+        // Match opencode's attention behavior: stay quiet while the user is
+        // looking at the panel.
+        if (
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          typeof document.hasFocus === 'function' &&
+          document.hasFocus()
+        ) {
+          return
+        }
+        const label = sessionLabel(sessionsRef.current, sessionId)
+        const title = outcome === 'failed' ? 'Chat failed' : 'Chat finished'
+        const message =
+          outcome === 'failed'
+            ? error
+              ? `${label} · ${error}`
+              : `${label} failed.`
+            : label === 'New session'
+              ? 'Your chat is done.'
+              : `${label} is done.`
+        await browser.notifications?.create?.(`chat-${windowId ?? 'x'}-${sessionId}`, {
+          type: 'basic',
+          iconUrl: browser.runtime.getURL('/icon/128.png'),
+          title,
+          message: message.slice(0, 300),
+        })
+      } catch {
+        /* notifications are optional */
+      }
+    },
+    [windowId],
+  )
+
   // ---- pending permissions + forms --------------------------------------------------------
   useEffect(() => {
     if (health !== 'ok' || !currentId) {
@@ -1154,10 +1210,18 @@ export function useOpencode(
           if (data.sessionID) {
             setStatuses((prev) => ({ ...prev, [data.sessionID]: 'idle' }))
             scheduleRefresh(data.sessionID)
+            void notifyChatFinished(data.sessionID, 'failed', message)
           }
           break
         }
-        case 'session.execution.succeeded':
+        case 'session.execution.succeeded': {
+          if (data.sessionID) {
+            setStatuses((prev) => ({ ...prev, [data.sessionID]: 'idle' }))
+            scheduleRefresh(data.sessionID)
+            void notifyChatFinished(data.sessionID, 'done')
+          }
+          break
+        }
         case 'session.execution.interrupted': {
           if (data.sessionID) {
             setStatuses((prev) => ({ ...prev, [data.sessionID]: 'idle' }))
@@ -1301,6 +1365,7 @@ export function useOpencode(
     loadInbox,
     applyRevert,
     loadMessages,
+    notifyChatFinished,
   ])
 
   // ---- actions -----------------------------------------------------------------------------

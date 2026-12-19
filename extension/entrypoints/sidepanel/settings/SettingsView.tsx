@@ -17,6 +17,7 @@ interface FormState {
   bridgeToken: string
   consoleEngine: 'hook' | 'debugger'
   themeMode: 'auto' | 'light' | 'dark'
+  chatNotifications: boolean
 }
 
 const EMPTY: FormState = {
@@ -28,6 +29,7 @@ const EMPTY: FormState = {
   bridgeToken: '',
   consoleEngine: 'hook',
   themeMode: 'auto',
+  chatNotifications: true,
 }
 
 export function SettingsView({
@@ -70,19 +72,40 @@ export function SettingsView({
 
   useEffect(() => {
     void (async () => {
-      const [opencodeUrl, username, password, autoDiscover, bridgePort, bridgeToken, consoleEngine, themeMode, endpoint] =
-        await Promise.all([
-          settings.opencodeUrl.getValue(),
-          settings.opencodeUsername.getValue(),
-          settings.opencodePassword.getValue(),
-          settings.opencodeAutoDiscover.getValue(),
-          settings.bridgePort.getValue(),
-          settings.bridgeToken.getValue(),
-          settings.consoleEngine.getValue(),
-          settings.themeMode.getValue(),
-          settings.opencodeEndpoint.getValue(),
-        ])
-      setForm({ opencodeUrl, username, password, autoDiscover, bridgePort, bridgeToken, consoleEngine, themeMode })
+      const [
+        opencodeUrl,
+        username,
+        password,
+        autoDiscover,
+        bridgePort,
+        bridgeToken,
+        consoleEngine,
+        themeMode,
+        chatNotifications,
+        endpoint,
+      ] = await Promise.all([
+        settings.opencodeUrl.getValue(),
+        settings.opencodeUsername.getValue(),
+        settings.opencodePassword.getValue(),
+        settings.opencodeAutoDiscover.getValue(),
+        settings.bridgePort.getValue(),
+        settings.bridgeToken.getValue(),
+        settings.consoleEngine.getValue(),
+        settings.themeMode.getValue(),
+        settings.chatNotifications.getValue(),
+        settings.opencodeEndpoint.getValue(),
+      ])
+      setForm({
+        opencodeUrl,
+        username,
+        password,
+        autoDiscover,
+        bridgePort,
+        bridgeToken,
+        consoleEngine,
+        themeMode,
+        chatNotifications,
+      })
       setDiscovered(endpoint)
       setLoaded(true)
     })()
@@ -352,6 +375,15 @@ export function SettingsView({
                 onCheckedChange={() => onToggleFollow()}
                 label="Follow the agent"
                 supporting="Switch this window's view to the tab the agent is working on."
+              />
+              <Switch
+                checked={form.chatNotifications}
+                onCheckedChange={(value) => {
+                  set('chatNotifications', value)
+                  void settings.chatNotifications.setValue(value)
+                }}
+                label="Notify when a chat finishes"
+                supporting="Show a browser notification when a reply completes or fails while the panel is not focused."
               />
             </div>
           </section>
