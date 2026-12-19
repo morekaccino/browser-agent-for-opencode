@@ -843,6 +843,172 @@
   animation: pulse 1.2s infinite;
 }
 
+.user-actions {
+  display: flex;
+  gap: 2px;
+  margin-top: 4px;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+
+.message-user:hover .user-actions,
+.message-user:focus-within .user-actions {
+  opacity: 1;
+}
+
+.user-bubble-pending {
+  border: 1px dashed var(--v2-border-border-base);
+  background: var(--v2-background-bg-layer-01);
+}
+
+.pending-message-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.pending-control-row {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--v2-text-text-muted);
+  font-size: var(--text-12);
+  line-height: 18px;
+}
+
+.revert-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--v2-border-border-base);
+  border-left: 3px solid var(--v2-border-border-strong);
+  border-radius: var(--shape-sm);
+  background: var(--v2-background-bg-layer-01);
+  color: var(--v2-text-text-muted);
+  font-size: var(--text-12);
+  line-height: 18px;
+}
+
+.revert-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--v2-text-text-base);
+  font-weight: var(--weight-medium);
+}
+
+.revert-files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 140px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-11);
+}
+
+.revert-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.revert-file-status {
+  flex: none;
+  color: var(--v2-text-text-muted);
+  font-size: 10px;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.revert-file-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v2-text-text-base);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.revert-file-add {
+  flex: none;
+  color: var(--v2-state-fg-success);
+}
+
+.revert-file-del {
+  flex: none;
+  color: var(--v2-state-fg-danger);
+}
+
+.revert-banner-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.revert-banner-foot .ui-button {
+  flex: none;
+}
+
+.side-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--v2-border-border-base);
+  border-radius: var(--shape-md);
+  background: var(--v2-background-bg-layer-01);
+}
+
+.side-answer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--v2-text-text-muted);
+  font-size: var(--text-11);
+  line-height: 16px;
+}
+
+.side-answer-eyebrow {
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.side-answer-question {
+  color: var(--v2-text-text-base);
+  font-size: var(--text-12);
+  font-weight: var(--weight-medium);
+}
+
+.side-answer-body {
+  color: var(--v2-text-text-base);
+  font-size: var(--text-13);
+  line-height: var(--leading-normal);
+}
+
+.side-answer-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--v2-text-text-muted);
+  font-size: var(--text-12);
+}
+
+.compaction-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--v2-text-text-muted);
+  font-size: var(--text-12);
+  line-height: 18px;
+}
+
 .message-assistant {
   align-items: stretch;
   gap: 6px;
@@ -1334,6 +1500,10 @@
   background-color: var(--v2-background-bg-button-neutral);
   background-image: linear-gradient(90deg, var(--v2-overlay-simple-overlay-hover) 0%, var(--v2-overlay-simple-overlay-hover) 100%);
   color: var(--v2-state-fg-danger);
+}
+
+.composer-controls .composer-queue {
+  color: var(--v2-icon-icon-muted);
 }
 
 .composer-attachments {
@@ -4459,7 +4629,8 @@ button.ui-list-item:hover {
 
 @media (hover: none) {
   .session-item > .ui-icon-button,
-  .message-assistant .assistant-actions {
+  .message-assistant .assistant-actions,
+  .message-user .user-actions {
     opacity: 1;
   }
 }

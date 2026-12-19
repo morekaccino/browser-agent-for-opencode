@@ -54,6 +54,17 @@
   panel: selecting it attaches it to that Chrome window, adopts its model,
   agent, and variant, and tells the agent on the next message that the browser
   tools are now available in this window only.
+- Steer active runs from the composer: Enter steers at the next safe step and
+  Ctrl+Enter queues for after the current work, matching opencode V2 delivery
+  semantics. Pending steer/queued prompts show in the feed with steer/queue
+  switching, edit, and cancel actions.
+- Edit sent messages with opencode's staged revert flow: message actions offer
+  Edit/Revert, Copy, and Fork, the reverted prompt and attachments return to
+  the composer, a revert banner lists rolled-back files with Redo, and sending
+  commits the rollback.
+- Add session commands `/undo`, `/redo`, `/compact`, `/fork`, `/btw`, and
+  `/rename` (also in the chat menu), plus a `/btw` side-question card that is
+  not added to the conversation and a compaction progress row.
 
 ## 0.2.0 — first Chrome Web Store release
 

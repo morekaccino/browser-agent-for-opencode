@@ -44,7 +44,7 @@ export function ChatView({
   onIncludeContextChange: (value: boolean) => void
   onReveal: () => void
   onReconnect: () => void
-  onSend: (text: string, files: AttachedFile[]) => Promise<boolean>
+  onSend: (text: string, files: AttachedFile[], delivery?: 'steer' | 'queue') => Promise<boolean>
 }) {
   const [sessionSheetOpen, setSessionSheetOpen] = useState(false)
   const [contextSheetOpen, setContextSheetOpen] = useState(false)
@@ -76,7 +76,7 @@ export function ChatView({
 
   const send = (text: string) => {
     if (!text.trim()) return
-    void onSend(text, [])
+    void onSend(text, [], 'steer')
   }
 
   const appBar = (
@@ -103,6 +103,32 @@ export function ChatView({
             items={[
               { label: 'New session', icon: 'add', onSelect: () => void opencode.newSession() },
               { label: 'Sessions', icon: 'forum', onSelect: () => setSessionSheetOpen(true) },
+              { label: '', separator: true },
+              {
+                label: 'Undo previous message',
+                icon: 'history',
+                onSelect: () => void opencode.undo(),
+                disabled: !opencode.canUndo,
+              },
+              {
+                label: 'Redo',
+                icon: 'done_all',
+                onSelect: () => void opencode.redo(),
+                disabled: !opencode.revert?.messageID,
+              },
+              {
+                label: 'Compact session',
+                icon: 'auto_awesome',
+                onSelect: () => void opencode.compactSession(),
+                disabled: !opencode.currentId,
+              },
+              {
+                label: 'Fork session',
+                icon: 'hub',
+                onSelect: () => void opencode.forkSession(),
+                disabled: !opencode.currentId,
+              },
+              { label: '', separator: true },
               { label: 'Usage', icon: 'data_usage', onSelect: () => setUsageOpen(true) },
               { label: 'Connection', icon: 'cable', onSelect: () => setConnectionOpen(true) },
             ]}
@@ -135,6 +161,7 @@ export function ChatView({
       onVariantChange={opencode.chooseVariant}
       onSend={onSend}
       onStop={() => void opencode.abort()}
+      draftPatch={opencode.draftPatch?.sessionId === opencode.currentId ? opencode.draftPatch : null}
       mode={mode}
     />
   )
@@ -181,9 +208,21 @@ export function ChatView({
               error={opencode.lastError}
               pendingText={opencode.pendingSend?.text}
               pendingFiles={opencode.pendingSend?.files?.map((filename) => ({ filename }))}
+              pendingPrompts={opencode.pendingPrompts}
+              revert={opencode.revert ? { count: opencode.revertedUserCount, files: opencode.revert.files } : null}
+              sideAnswer={opencode.sideAnswer}
+              compacting={opencode.compacting}
               onRetry={lastUserText ? () => send(lastUserText) : undefined}
               onDismissError={opencode.clearError}
               onSuggestion={send}
+              onEditMessage={(id) => void opencode.editMessage(id)}
+              onRevertMessage={(id) => void opencode.revertMessage(id)}
+              onForkMessage={(id) => void opencode.forkSession(id)}
+              onRedo={() => void opencode.redo()}
+              onPendingDelivery={(id, delivery) => void opencode.updatePendingDelivery(id, delivery)}
+              onPendingCancel={(id) => void opencode.cancelPending(id)}
+              onPendingEdit={(item) => void opencode.editMessage(item.id)}
+              onDismissSideAnswer={opencode.clearSideAnswer}
             />
           )}
 
