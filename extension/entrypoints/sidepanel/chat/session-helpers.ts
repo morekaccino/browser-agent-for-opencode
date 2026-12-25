@@ -149,6 +149,99 @@ export function reasoningHeading(text: string | null | undefined): string {
   return cleaned.length > 72 ? `${cleaned.slice(0, 71).trimEnd()}…` : cleaned
 }
 
+/** Minimal assistant-part shape used by timeline folding. */
+export interface TimelinePart {
+  id: string
+  type: string
+  text?: string
+  tool?: string
+  created?: number
+  completed?: number
+}
+
+export type TimelineBlock<P extends TimelinePart = TimelinePart> =
+  | { kind: 'activity'; parts: P[] }
+  | { kind: 'text'; part: P }
+  | { kind: 'thinking'; part: P }
+
+/**
+ * Fold consecutive assistant steps into one turn stream. Tools and non-empty thoughts
+ * share an activity block across steps until a non-empty text part; text stays standalone.
+ * A live trailing thought is peeled into its own Thinking block after the activity group,
+ * as opencode shows the streaming thought at the tail of a running turn.
+ */
+export function foldAssistantParts<P extends TimelinePart>(
+  partLists: ReadonlyArray<ReadonlyArray<P>>,
+  liveThought = false,
+): TimelineBlock<P>[] {
+  const flat: P[] = []
+  for (const list of partLists) flat.push(...list)
+  let live: P | undefined
+  if (liveThought && flat[flat.length - 1]?.type === 'reasoning') live = flat.pop()
+  const blocks: TimelineBlock<P>[] = []
+  let group: P[] = []
+  const flush = () => {
+    if (group.length > 0) blocks.push({ kind: 'activity', parts: group })
+    group = []
+  }
+
+  for (const part of flat) {
+    if (part.type === 'tool') {
+      group.push(part)
+    } else if (part.type === 'reasoning') {
+      if (!(part.text ?? '').trim()) continue
+      group.push(part)
+    } else if (part.type === 'text') {
+      if (!(part.text ?? '').trim()) continue
+      flush()
+      blocks.push({ kind: 'text', part })
+    }
+  }
+  flush()
+  if (live) blocks.push({ kind: 'thinking', part: live })
+  return blocks
+}
+
+const TIMELINE_TOOL_TITLES: Record<string, string> = {
+  bash: 'Shell',
+  shell: 'Shell',
+  browser: 'Browser',
+  execute: 'Execute',
+  read: 'Read',
+  list: 'List',
+  glob: 'Glob',
+  grep: 'Grep',
+  webfetch: 'Webfetch',
+  websearch: 'Web Search',
+  edit: 'Edit',
+  multiedit: 'Edit',
+  write: 'Write',
+  patch: 'Patch',
+  apply_patch: 'Patch',
+  subagent: 'Agent',
+  task: 'Agent',
+  skill: 'Skill',
+  question: 'Questions',
+  todowrite: 'Todos',
+}
+
+/** Display title for a tool name, matching opencode's tool titles. */
+export function timelineToolTitle(tool: string | undefined): string {
+  const name = (tool ?? '').trim()
+  if (!name) return 'Tool'
+  return TIMELINE_TOOL_TITLES[name.toLowerCase()] ?? name
+}
+
+/** OpenCode's "Used" summary title: tool type counts in first-seen order, e.g. "2 Shell, 1 Edit". */
+export function toolSummaryLabel(toolNames: ReadonlyArray<string | undefined>): string {
+  const counts = new Map<string, number>()
+  for (const name of toolNames) {
+    const title = timelineToolTitle(name)
+    counts.set(title, (counts.get(title) ?? 0) + 1)
+  }
+  return [...counts].map(([title, count]) => `${count} ${title}`).join(', ')
+}
+
 /** Hide messages at or after a staged revert boundary, matching opencode's client. */
 export function filterVisibleMessages<T extends { id: string }>(
   messages: T[],

@@ -78,11 +78,13 @@ const BROWSER_ATTACH_NOTE = [
 const BIND_FAILED_ERROR = 'Could not bind this session to this Chrome window. Try again.'
 
 /** Ask the background worker to bind this session to the panel's window. */
-async function bindSessionToWindow(sessionID: string): Promise<BindResult> {
-  const windowId = await getWindowId()
-  if (windowId == null) return 'no-window'
+async function bindSessionToWindow(sessionID: string, windowId?: number | null): Promise<BindResult> {
+  const targetWindowId = windowId === undefined ? await getWindowId() : windowId
+  if (targetWindowId == null) return 'no-window'
   try {
-    return (await callBackground<boolean>('session.bind', { sessionID })) ? 'ok' : 'other-window'
+    return (await callBackground<boolean>('session.bind', { sessionID }, targetWindowId))
+      ? 'ok'
+      : 'other-window'
   } catch {
     return 'failed'
   }
@@ -192,7 +194,7 @@ export function buildMentionAttachments(
 export interface UiMessage {
   id: string
   role: 'user' | 'assistant'
-  time: { created: number }
+  time: { created: number; completed?: number }
   error?: { message?: string }
   cost?: number
   tokens?: TokenUsageInfo
@@ -547,6 +549,28 @@ export function useOpencode(
       unwatch()
     }
   }, [windowId])
+
+  // Ownership can change while this panel is open (another window just bound
+  // a session this panel was viewing). Drop it immediately so this panel
+  // cannot act on a session that now belongs to a different Chrome window.
+  useEffect(() => {
+    const id = currentIdRef.current
+    if (!id || !otherWindowSessions.has(id)) return
+    let cancelled = false
+    void (async () => {
+      const owner = await windowForSession(id)
+      if (cancelled || currentIdRef.current !== id) return
+      if (owner != null && (await isAutomationWindowId(owner))) return
+      if (cancelled || currentIdRef.current !== id) return
+      if (pendingAttachNotice.current === id) pendingAttachNotice.current = null
+      currentIdRef.current = null
+      setCurrentId(null)
+      setLastError(OTHER_WINDOW_ERROR)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [otherWindowSessions])
 
   useEffect(() => {
     if (health !== 'ok') return
@@ -1369,47 +1393,59 @@ export function useOpencode(
   ])
 
   // ---- actions -----------------------------------------------------------------------------
-  const newSession = useCallback(async (): Promise<SessionInfo | null> => {
-    try {
-      // Use the project of the session this window is viewing, or the last
-      // session this window owned. Never use a directory reported by the
-      // shared bridge: the bridge owner may belong to a different project and
-      // would bleed its context into this window.
-      const current = currentIdRef.current
-      const previous = current ?? (windowId != null ? await sessionForWindow(windowId) : undefined)
-      let directory: string | undefined
-      if (previous) {
-        try {
-          const previousSession = await client.session.get(
-            { sessionID: previous },
-            { signal: AbortSignal.timeout(8000) },
-          )
-          directory = previousSession.location?.directory
-        } catch {
-          /* fall back to the server's default location */
+  const newSession = useCallback(
+    async (windowIdOverride?: number | null): Promise<SessionInfo | null> => {
+      try {
+        // Resolve the host window now: a new session must bind to the window
+        // that asked for it, not to a stale id from an earlier focus.
+        const targetWindowId = windowIdOverride === undefined ? await getWindowId() : windowIdOverride
+        if (targetWindowId == null) {
+          setLastError(NO_WINDOW_ERROR)
+          return null
         }
-      }
-      // no explicit title: opencode auto-generates a meaningful one after the first message
-      const session = await client.session.create(
-        { ...(directory ? { location: { directory } } : {}) },
-        { signal: AbortSignal.timeout(20000) },
-      )
-      if (session) {
-        const binding = await bindSessionToWindow(session.id)
+        // Use the project of the session this window is viewing, or the last
+        // session this window owned. Never use a directory reported by the
+        // shared bridge: the bridge owner may belong to a different project and
+        // would bleed its context into this window.
+        const current = currentIdRef.current
+        const previous = current ?? (await sessionForWindow(targetWindowId))
+        let directory: string | undefined
+        if (previous) {
+          try {
+            const previousSession = await client.session.get(
+              { sessionID: previous },
+              { signal: AbortSignal.timeout(8000) },
+            )
+            directory = previousSession.location?.directory
+          } catch {
+            /* fall back to the server's default location */
+          }
+        }
+        // no explicit title: opencode auto-generates a meaningful one after the first message
+        const session = await client.session.create(
+          { ...(directory ? { location: { directory } } : {}) },
+          { signal: AbortSignal.timeout(20000) },
+        )
+        if (!session) return null
+        const binding = await bindSessionToWindow(session.id, targetWindowId)
         if (binding !== 'ok') {
           // An unbound session would let browser tools open a stray automation
-          // window instead of acting in this panel's window.
+          // window instead of acting in this panel's window, and another live
+          // window must never supply the context for this panel's prompt.
           setLastError(bindErrorMessage(binding))
+          await refreshSessions()
+          return null
         }
         await refreshSessions()
         setCurrentId(session.id)
+        return session
+      } catch (error) {
+        setLastError(errorMessage(error))
+        return null
       }
-      return session ?? null
-    } catch (error) {
-      setLastError(errorMessage(error))
-      return null
-    }
-  }, [client, refreshSessions, windowId])
+    },
+    [client, refreshSessions],
+  )
 
   const stageRevert = useCallback(
     async (sessionId: string, messageId: string): Promise<SessionRevert | null> => {
@@ -1575,7 +1611,11 @@ export function useOpencode(
         )
         if (!session?.id) return false
         const binding = await bindSessionToWindow(session.id)
-        if (binding !== 'ok') setLastError(bindErrorMessage(binding))
+        if (binding !== 'ok') {
+          setLastError(bindErrorMessage(binding))
+          await refreshSessions()
+          return false
+        }
         await refreshSessions()
         setCurrentId(session.id)
         if (restore) pushDraftPatch(session.id, restore.text, restore.files)
@@ -1643,6 +1683,7 @@ export function useOpencode(
       raw: string,
       attachedFiles?: Array<{ mime: string; filename: string; dataUrl: string }>,
       delivery: SessionInboxDelivery = 'steer',
+      windowIdOverride?: number | null,
     ): Promise<boolean> => {
       const parsed = parseSlashCommand(raw)
       if (!parsed) return false
@@ -1688,11 +1729,16 @@ export function useOpencode(
         }
       }
       if (!remote) return false
+      const targetWindowId = windowIdOverride === undefined ? await getWindowId() : windowIdOverride
+      if (targetWindowId == null) {
+        setLastError(NO_WINDOW_ERROR)
+        return false
+      }
       let id = currentIdRef.current
       if (!id) {
         let creation = creatingSession.current
         if (!creation) {
-          creation = newSession()
+          creation = newSession(targetWindowId)
           creatingSession.current = creation
           void creation.finally(() => {
             if (creatingSession.current === creation) creatingSession.current = null
@@ -1703,7 +1749,7 @@ export function useOpencode(
         id = session.id
         currentIdRef.current = id
       }
-      const binding = await bindSessionToWindow(id)
+      const binding = await bindSessionToWindow(id, targetWindowId)
       if (binding !== 'ok') {
         setLastError(bindErrorMessage(binding))
         return false
@@ -1839,15 +1885,21 @@ export function useOpencode(
         system?: string
         files?: { mime: string; filename: string; dataUrl: string }[]
         delivery?: SessionInboxDelivery
+        windowId?: number | null
       },
     ): Promise<boolean> => {
       const delivery = opts?.delivery ?? 'steer'
       if (!text.trim() && (opts?.files?.length ?? 0) === 0) return true
+      const targetWindowId = opts?.windowId === undefined ? await getWindowId() : opts.windowId
+      if (targetWindowId == null) {
+        setLastError(NO_WINDOW_ERROR)
+        return false
+      }
       let id = currentIdRef.current
       if (!id) {
         let creation = creatingSession.current
         if (!creation) {
-          creation = newSession()
+          creation = newSession(targetWindowId)
           creatingSession.current = creation
           void creation.finally(() => {
             if (creatingSession.current === creation) creatingSession.current = null
@@ -1858,7 +1910,7 @@ export function useOpencode(
         id = session.id
         currentIdRef.current = id
       }
-      const binding = await bindSessionToWindow(id)
+      const binding = await bindSessionToWindow(id, targetWindowId)
       if (binding !== 'ok') {
         setLastError(bindErrorMessage(binding))
         return false
@@ -2083,8 +2135,9 @@ export function useOpencode(
   const selectSession = useCallback(
     async (sessionId: string) => {
       if (!sessionId) return
-      if (windowId != null) {
-        const taken = await sessionsBoundToOtherWindows(windowId)
+      const targetWindowId = (await getWindowId()) ?? windowId
+      if (targetWindowId != null) {
+        const taken = await sessionsBoundToOtherWindows(targetWindowId)
         if (taken.has(sessionId)) {
           const owner = await windowForSession(sessionId)
           if (owner != null && !(await isAutomationWindowId(owner))) {

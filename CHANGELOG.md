@@ -38,10 +38,14 @@
   workflow behavior is unchanged. The custom accent picker is gone; the panel
   palette follows opencode.
 - Keep Chrome windows isolated: sessions stay owned by the window that opened
-  them, each window lists only its own sessions, and a new window starts empty
-  instead of adopting an unrelated session. Selecting a session owned by
-  another window is refused, and browser tools fail instead of falling back to
-  another window. Two windows can run their own sessions at the same time.
+  them while it is open, each window lists only its own sessions, and a new
+  window starts empty instead of adopting an unrelated session. Selecting,
+  rebinding, or forgetting a session owned by another live window is refused,
+  tabs moved to another window stop being its agent tab, and internal calls
+  from content scripts or missing windows fail closed instead of falling back
+  to another window. Each panel resolves its host window when an action runs,
+  so a cached id never outlives a focus change, and two windows can run their
+  own sessions at the same time.
 - Make "Follow the agent" a per-window setting.
 - Remove the AI tab-grouping feature and the `tabGroups` permission.
 - Refresh the model, agent, and command lists when opencode updates them, and
@@ -68,10 +72,15 @@
 - Show a browser notification when a chat finishes or fails while the side
   panel is not focused (configurable in Settings, Assistant). Clicking the
   notification focuses the panel window.
-- Match opencode's timeline in the chat feed: tool runs fold into an expandable
-  "Used N tools >" row, thoughts fold into Thought/Thinking rows with heading,
-  step count, and duration, and active turns show a shimmering Working (or
-  Waiting) status line.
+- Match opencode's timeline in the chat feed: a turn's reasoning and tool runs fold
+  across steps into one expandable `Used` row labelled by tool type counts
+  (for example `Used 2 Shell, 1 Edit`), thoughts fold into Thought/Thinking rows
+  with heading, step count, and duration, and active turns show a shimmering
+  Working (or Waiting) status line.
+- Sync the design foundation with opencode's source: add the missing agent,
+  avatar, illustration, font-family, and tab-scrim tokens; use opencode's
+  OpenMono code font; and match the button and icon-button contrast gradients,
+  outline, and pressed states from `packages/ui`.
 
 ## 0.2.0 — first Chrome Web Store release
 

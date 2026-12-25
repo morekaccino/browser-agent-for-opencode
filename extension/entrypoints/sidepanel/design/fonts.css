@@ -1,4 +1,4 @@
-/* Self-hosted type system: Inter for UI, IBM Plex Mono for tools/code. */
+/* Self-hosted type system mirrored from opencode: Inter for UI, OpenMono for tools/code. */
 @font-face {
   font-family: 'Inter';
   font-style: normal;
@@ -8,17 +8,25 @@
 }
 
 @font-face {
-  font-family: 'IBM Plex Mono';
+  font-family: 'OpenMono';
   font-style: normal;
   font-display: swap;
-  font-weight: 400;
-  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2') format('woff2');
+  font-weight: 100 599;
+  src: url('/fonts/OpenMono-Regular.woff2') format('woff2');
 }
 
 @font-face {
-  font-family: 'IBM Plex Mono';
+  font-family: 'OpenMono';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 100 599;
+  src: url('/fonts/OpenMono-Italic.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'OpenMono';
   font-style: normal;
   font-display: swap;
-  font-weight: 500;
-  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2') format('woff2');
+  font-weight: 600 900;
+  src: url('/fonts/OpenMono-Bold.woff2') format('woff2');
 }

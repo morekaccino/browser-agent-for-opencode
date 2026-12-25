@@ -6,7 +6,7 @@ import { detachAll, initDebugger, isAttached } from '../lib/debugger'
 import { clearDialogs, pushDialog } from '../lib/dialog-buffer'
 import { forgetAgentWindow, forgetTab, handleRequest } from '../lib/handlers'
 import { clearNetwork, pushNetwork } from '../lib/network-buffer'
-import { bindSessionWindow, forgetSession, forgetWindow } from '../lib/routing'
+import { bindSessionWindow, forgetSession, forgetWindow, isWindowAlive, windowForSession } from '../lib/routing'
 import { healOpenTabs } from '../lib/inject'
 import type { ConsoleEntry } from '../lib/protocol'
 import { settings } from '../lib/settings'
@@ -74,20 +74,37 @@ export default defineBackground(() => {
 
     // internal calls from the side panel (single module state lives here in the SW)
     if (msg.kind === 'internal' && typeof msg.method === 'string') {
-      if (msg.method === 'bridge.reconnect') {
-        restartBridge()
-        sendResponse({ ok: true, result: 'reconnecting' })
-        return undefined
-      }
-      if (msg.method === 'session.bind' || msg.method === 'session.forget') {
-        const sessionID = typeof msg.params?.sessionID === 'string' ? msg.params.sessionID : ''
-        void (async () => {
-          try {
-            if (msg.method === 'session.bind') {
+      const method = msg.method
+      void (async () => {
+        try {
+          // Only this extension's own pages may call internal methods. Content
+          // scripts and web pages can never target another Chrome window.
+          const extensionBase = browser.runtime.getURL('')
+          const senderUrl = typeof sender?.url === 'string' ? sender.url : ''
+          if (sender?.id !== browser.runtime.id || !senderUrl.startsWith(extensionBase)) {
+            sendResponse({ ok: false, error: 'internal messages are only accepted from extension pages' })
+            return
+          }
+          if (msg.windowId !== undefined && (typeof msg.windowId !== 'number' || !Number.isInteger(msg.windowId))) {
+            sendResponse({ ok: false, error: 'windowId must be an integer Chrome window id' })
+            return
+          }
+          // A panel supplies its resolved window. Extension pages in a tab may
+          // omit it; then the tab's own window is the only possible target.
+          let windowId = typeof msg.windowId === 'number' ? msg.windowId : undefined
+          if (windowId == null && typeof sender.tab?.windowId === 'number') windowId = sender.tab.windowId
+
+          if (method === 'bridge.reconnect') {
+            restartBridge()
+            sendResponse({ ok: true, result: 'reconnecting' })
+            return
+          }
+          if (method === 'session.bind' || method === 'session.forget') {
+            const sessionID = typeof msg.params?.sessionID === 'string' ? msg.params.sessionID : ''
+            if (method === 'session.bind') {
               // Only the background worker resolves bindings, so concurrent
               // side panels cannot race and steal one session from each other.
-              const windowId = msg.windowId
-              if (!sessionID || typeof windowId !== 'number') {
+              if (!sessionID || windowId == null) {
                 sendResponse({ ok: true, result: false })
                 return
               }
@@ -96,19 +113,34 @@ export default defineBackground(() => {
               sendResponse({ ok: true, result: bound })
               return
             }
-            if (sessionID) await forgetSession(sessionID)
+            if (!sessionID) {
+              sendResponse({ ok: true, result: true })
+              return
+            }
+            // Another live window's session cannot be unbound from here.
+            const owner = await windowForSession(sessionID)
+            if (owner != null && owner !== windowId && (await isWindowAlive(owner))) {
+              sendResponse({ ok: true, result: false })
+              return
+            }
+            await forgetSession(sessionID)
             sendResponse({ ok: true, result: true })
-          } catch (error) {
-            sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) })
+            return
           }
-        })()
-        return true
-      }
-      const context = typeof msg.windowId === 'number' ? { windowId: msg.windowId } : {}
-      handleRequest(msg.method, msg.params ?? {}, context).then(
-        (result) => sendResponse({ ok: true, result }),
-        (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
-      )
+          if (windowId != null) {
+            const win = await browser.windows.get(windowId).catch(() => null)
+            if (win?.id == null) {
+              sendResponse({ ok: false, error: `Chrome window ${windowId} is no longer available` })
+              return
+            }
+          }
+          const context = windowId != null ? { windowId } : {}
+          const result = await handleRequest(method, msg.params ?? {}, context)
+          sendResponse({ ok: true, result })
+        } catch (error) {
+          sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
+      })()
       return true
     }
 
@@ -121,6 +153,12 @@ export default defineBackground(() => {
     clearDialogs(tabId)
     forgetTab(tabId)
     void forgetOwnedTab(tabId)
+  })
+
+  // A tab dragged or moved to another window stops being this window's agent
+  // tab. Drop its per-window state before it can be revealed or followed there.
+  browser.tabs.onDetached.addListener((tabId) => {
+    forgetTab(tabId)
   })
 
   browser.windows.onRemoved.addListener((windowId) => {

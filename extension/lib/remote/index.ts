@@ -568,6 +568,8 @@ function targetTabInfo(target: RemoteTarget): TabInfo {
     title: target.title,
     url: target.url,
     active: remote.activeTabId === target.tabId,
+    // A remote CDP browser is one logical window shared by sessions using the
+    // remote backend. It is not mapped to local Chrome windows.
     windowId: 1,
   }
 }

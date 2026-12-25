@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { sessionOwnedByOtherWindow } from '../../lib/routing'
 import { PRIVACY_VERSION, settings } from '../../lib/settings'
-import { callBackground, refreshWindowId } from './rpc'
+import { callBackground, getWindowId, refreshWindowId } from './rpc'
 import { useActiveTab, useBridgeStatus } from './hooks'
 import { parseSlashCommand, useOpencode } from './useOpencode'
 import { useWorkflows } from './useWorkflows'
@@ -142,13 +142,13 @@ export default function App() {
   }
 
   const setFollow = (value: boolean) => {
-    const id = windowId
-    if (id == null) {
-      setContextError('This panel has not found its Chrome window yet. Click inside the panel and try again.')
-      return
-    }
-    setFollowByWindow((previous) => ({ ...previous, [String(id)]: value }))
     void (async () => {
+      const id = (await getWindowId()) ?? windowId
+      if (id == null) {
+        setContextError('This panel has not found its Chrome window yet. Click inside the panel and try again.')
+        return
+      }
+      setFollowByWindow((previous) => ({ ...previous, [String(id)]: value }))
       const map = await settings.followAgentByWindow.getValue().catch(() => ({}))
       await settings.followAgentByWindow.setValue({ ...map, [String(id)]: value }).catch(() => {})
     })()
@@ -165,7 +165,9 @@ export default function App() {
     delivery: 'steer' | 'queue' = 'steer',
   ): Promise<boolean> => {
     setContextError(null)
-    const targetWindowId = windowId ?? (await refreshWindowId())
+    // Always resolve the host window for this action; never reuse a cached id
+    // after focus may have moved to another Chrome window.
+    const targetWindowId = (await getWindowId()) ?? windowId
     if (targetWindowId == null) {
       setContextError('This panel has not found its Chrome window yet. Click inside the panel and try again.')
       return false
@@ -178,7 +180,7 @@ export default function App() {
     }
     const slash = parseSlashCommand(text)
     if (slash && opencode.commands.some((command) => command.name === slash.name)) {
-      return opencode.runCommand(text, files, delivery)
+      return opencode.runCommand(text, files, delivery, targetWindowId)
     }
 
     let system: string | undefined
@@ -188,11 +190,15 @@ export default function App() {
       let tabsBlock = ''
       try {
         const snapshot = await withTimeout(
-          callBackground<string>('snapshot', {
-            include_console: false,
-            include_iframes: false,
-            ...(tab.id != null ? { tab_id: tab.id } : {}),
-          }),
+          callBackground<string>(
+            'snapshot',
+            {
+              include_console: false,
+              include_iframes: false,
+              ...(tab.id != null ? { tab_id: tab.id } : {}),
+            },
+            targetWindowId,
+          ),
           8000,
         )
         if (snapshot) pageBlock = `<current-page>\n${snapshot}\n</current-page>`
@@ -200,7 +206,7 @@ export default function App() {
         setContextError(`page context failed: ${error instanceof Error ? error.message : String(error)}`)
       }
       try {
-        const tabs = await withTimeout(callBackground<string>('tabs.list'), 4000)
+        const tabs = await withTimeout(callBackground<string>('tabs.list', {}, targetWindowId), 4000)
         if (tabs && tabs !== '(no tabs)') {
           tabsBlock = `<open-tabs>\n${tabs.length > 4000 ? `${tabs.slice(0, 4000)}…` : tabs}\n</open-tabs>`
         }
@@ -215,11 +221,15 @@ export default function App() {
           // Viewport capture uses tabs.captureVisibleTab: no debugger banner
           // and no viewport resize.
           const shot = await withTimeout(
-            callBackground<{ base64?: string }>('screenshot', {
-              full_page: false,
-              context_only: true,
-              ...(tab.id != null ? { tab_id: tab.id } : {}),
-            }),
+            callBackground<{ base64?: string }>(
+              'screenshot',
+              {
+                full_page: false,
+                context_only: true,
+                ...(tab.id != null ? { tab_id: tab.id } : {}),
+              },
+              targetWindowId,
+            ),
             12000,
           ).catch(() => null)
           if (shot?.base64) {
@@ -247,7 +257,12 @@ export default function App() {
           .join('\n\n')
       }
     }
-    return opencode.send(text, { system, files: [...files, ...contextFiles], delivery })
+    return opencode.send(text, {
+      system,
+      files: [...files, ...contextFiles],
+      delivery,
+      windowId: targetWindowId,
+    })
   }
 
   if (consentVersion == null || onboardingComplete == null) {

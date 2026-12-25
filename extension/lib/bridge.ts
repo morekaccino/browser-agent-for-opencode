@@ -2,7 +2,7 @@ import { browser } from 'wxt/browser'
 import { closeAutomationWindow, markAutomationWindow } from './automation-windows'
 import { clearAgentActivity, handleRequest } from './handlers'
 import type { BridgeStatus, InboundMessage, OpencodeEndpoint } from './protocol'
-import { bindSessionWindow, forgetWindow, windowForSession } from './routing'
+import { bindSessionWindow, forgetWindow, isWindowAlive, windowForSession } from './routing'
 import { disconnectRemoteCdp, handleRemoteRequest } from './remote/index'
 import { bridgeStatusItem, settings } from './settings'
 import { releaseSessionTabs } from './tab-ownership'
@@ -319,8 +319,7 @@ async function automationWindowFor(sessionID?: string): Promise<number | undefin
   if (!sessionID) return undefined
   const bound = await windowForSession(sessionID)
   if (bound != null) {
-    const existing = await browser.windows.get(bound).catch(() => null)
-    if (existing?.id != null) return existing.id
+    if (await isWindowAlive(bound)) return bound
     await forgetWindow(bound)
   }
   // Parallel first tool calls from one run must share one automation window.

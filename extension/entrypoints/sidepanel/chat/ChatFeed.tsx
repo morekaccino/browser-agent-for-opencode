@@ -4,7 +4,7 @@ import type { PendingPromptItem, SideAnswerState, UiMessage, UiPart } from '../u
 import { Markdown } from '../components/Markdown'
 import { Badge, Button, Chip, EmptyState, IconButton } from '../design/primitives'
 import { Icon } from '../design/Icon'
-import { formatElapsed, reasoningHeading } from './session-helpers'
+import { foldAssistantParts, formatElapsed, reasoningHeading, toolSummaryLabel } from './session-helpers'
 
 async function copy(text: string): Promise<void> {
   try {
@@ -96,10 +96,13 @@ function TimelineChevron({ open }: { open: boolean }) {
   return <Icon name="expand_more" className={`sm timeline-group-chevron${open ? ' is-open' : ''}`} />
 }
 
-/** OpenCode's "Used N tools >" disclosure over a run of tool calls. */
+/** OpenCode's "Used 2 Shell, 1 Edit >" disclosure over a turn's tools and thoughts. */
 function ActivityGroup({ parts }: { parts: UiPart[] }) {
   const [open, setOpen] = useState(false)
-  const count = parts.length
+  const label = useMemo(
+    () => toolSummaryLabel(parts.filter((part) => part.type === 'tool').map((part) => part.tool)),
+    [parts],
+  )
   return (
     <div className={`timeline-group timeline-group-tools${open ? ' is-open' : ''}`}>
       <button
@@ -107,19 +110,23 @@ function ActivityGroup({ parts }: { parts: UiPart[] }) {
         className="timeline-group-head"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
+        title={`Used ${label}`}
       >
         <span className="timeline-group-label">
           <span className="timeline-group-verb">Used</span>
-          <span className="timeline-group-count">{count}</span>
-          <span className="timeline-group-title">{count === 1 ? 'tool' : 'tools'}</span>
+          <span className="timeline-group-title">{label}</span>
         </span>
         <TimelineChevron open={open} />
       </button>
       {open ? (
         <div className="timeline-group-body">
-          {parts.map((part) => (
-            <ActivityRow key={part.id} part={part} />
-          ))}
+          {parts.map((part) =>
+            part.type === 'reasoning' ? (
+              <ReasoningGroup key={part.id} parts={[part]} thinking={false} />
+            ) : (
+              <ActivityRow key={part.id} part={part} />
+            ),
+          )}
         </div>
       ) : null}
     </div>
@@ -134,7 +141,7 @@ function ReasoningGroup({ parts, thinking }: { parts: UiPart[]; thinking: boolea
     .filter(Boolean)
     .join('\n\n')
     .trim()
-  if (!text) return null
+  if (!text && !thinking) return null
   const latest = parts[parts.length - 1]
   const heading = reasoningHeading(latest?.text)
   const steps = parts.length
@@ -172,51 +179,6 @@ function ReasoningGroup({ parts, thinking }: { parts: UiPart[]; thinking: boolea
           )}
         </div>
       ) : null}
-    </div>
-  )
-}
-
-function AssistantParts({ parts, busy }: { parts: UiPart[]; busy: boolean }) {
-  const blocks = useMemo(() => {
-    const out: Array<{ kind: 'text'; part: UiPart } | { kind: 'tools'; parts: UiPart[] } | { kind: 'reasoning'; parts: UiPart[] }> = []
-    for (const part of parts) {
-      if (part.type === 'tool') {
-        const last = out[out.length - 1]
-        if (last?.kind === 'tools') last.parts.push(part)
-        else out.push({ kind: 'tools', parts: [part] })
-      } else if (part.type === 'reasoning') {
-        if (!(part.text ?? '').trim()) continue
-        const last = out[out.length - 1]
-        if (last?.kind === 'reasoning') last.parts.push(part)
-        else out.push({ kind: 'reasoning', parts: [part] })
-      } else if (part.type === 'text') {
-        if (!(part.text ?? '').trim()) continue
-        out.push({ kind: 'text', part })
-      }
-    }
-    return out
-  }, [parts])
-
-  return (
-    <div className="message-parts">
-      {blocks.map((block, index) => {
-        const last = index === blocks.length - 1
-        if (block.kind === 'tools') {
-          return <ActivityGroup key={block.parts[0]?.id ?? 'tools'} parts={block.parts} />
-        }
-        if (block.kind === 'reasoning') {
-          const latest = block.parts[block.parts.length - 1]
-          const thinking = busy && last && latest?.completed === undefined
-          return (
-            <ReasoningGroup
-              key={block.parts[0]?.id ?? 'reasoning'}
-              parts={block.parts}
-              thinking={thinking}
-            />
-          )
-        }
-        return block.part.text ? <Markdown key={block.part.id} text={block.part.text} /> : null
-      })}
     </div>
   )
 }
@@ -414,44 +376,80 @@ function SideAnswerCard({
   )
 }
 
-function AssistantMessage({
-  message,
+function AssistantTurn({
+  messages,
   parts,
   busy,
-  continuation,
   statusLabel,
   onRevertMessage,
 }: {
-  message: UiMessage
-  parts: UiPart[]
+  messages: UiMessage[]
+  parts: Record<string, UiPart[]>
   busy: boolean
-  continuation: boolean
   statusLabel?: string | null
   onRevertMessage?: (id: string) => void
 }) {
-  const text = replyText(parts)
+  const messageParts = useMemo(
+    () => messages.map((message) => parts[message.id] ?? []),
+    [messages, parts],
+  )
+  const lastMessage = messages[messages.length - 1]
+  const lastParts = messageParts[messageParts.length - 1] ?? []
+  const lastPart = lastParts[lastParts.length - 1]
+  const liveThought =
+    busy &&
+    !lastMessage?.error &&
+    lastMessage?.time.completed === undefined &&
+    lastPart?.type === 'reasoning' &&
+    lastPart.completed === undefined
+  const blocks = useMemo(() => foldAssistantParts(messageParts, liveThought), [messageParts, liveThought])
+  const text = replyText(messageParts.flat())
+  const errors = messages.filter((message) => message.error)
+  const hasLiveThinking = blocks.some((block) => block.kind === 'thinking')
   return (
-    <div className={`message message-assistant${continuation ? ' is-continuation' : ''}`}>
-      <AssistantParts parts={parts} busy={busy} />
-      {message.error ? (
-        <div className="message-error" role="alert">
+    <div className="message message-assistant">
+      <div className="message-parts">
+        {blocks.map((block) => {
+          if (block.kind === 'text') {
+            return block.part.text ? <Markdown key={block.part.id} text={block.part.text} /> : null
+          }
+          if (block.kind === 'thinking') {
+            return <ReasoningGroup key={block.part.id} parts={[block.part]} thinking />
+          }
+          const hasTools = block.parts.some((part) => part.type === 'tool')
+          if (!hasTools) {
+            return (
+              <ReasoningGroup
+                key={block.parts[0]?.id ?? 'reasoning'}
+                parts={block.parts}
+                thinking={false}
+              />
+            )
+          }
+          return <ActivityGroup key={block.parts[0]?.id ?? 'tools'} parts={block.parts} />
+        })}
+      </div>
+      {errors.map((message) => (
+        <div key={message.id} className="message-error" role="alert">
           <Icon name="error" className="sm" />
-          <span>{message.error.message ?? 'The run failed.'}</span>
+          <span>{message.error?.message ?? 'The run failed.'}</span>
         </div>
+      ))}
+      {statusLabel && !(hasLiveThinking && statusLabel === 'Working') ? (
+        <TurnStatus label={statusLabel} />
       ) : null}
-      {statusLabel ? <TurnStatus label={statusLabel} /> : null}
-      {!busy && (text || onRevertMessage) ? (
+      {!busy && (text || (onRevertMessage && lastMessage)) ? (
         <div className="assistant-actions">
           {text ? (
             <IconButton icon="content_copy" label="Copy reply" variant="ghost" size="sm" onClick={() => void copy(text)} />
           ) : null}
-          {onRevertMessage ? (
+          {onRevertMessage && lastMessage ? (
             <IconButton
               icon="history"
               label="Revert from here"
               variant="ghost"
               size="sm"
-              onClick={() => onRevertMessage(message.id)}
+              onClick={() => onRevertMessage(lastMessage.id)}
             />
           ) : null}
         </div>
@@ -545,6 +543,19 @@ export function ChatFeed({
     !error
   const lastMessage = messages[messages.length - 1]
   const lastIsAssistant = lastMessage?.role === 'assistant'
+  const feedItems = useMemo(() => {
+    const items: Array<{ kind: 'user'; message: UiMessage } | { kind: 'turn'; messages: UiMessage[] }> = []
+    for (const message of messages) {
+      if (message.role === 'user') {
+        items.push({ kind: 'user', message })
+        continue
+      }
+      const previous = items[items.length - 1]
+      if (previous?.kind === 'turn') previous.messages.push(message)
+      else items.push({ kind: 'turn', messages: [message] })
+    }
+    return items
+  }, [messages])
   const statusLabel =
     waiting === 'approval'
       ? 'Waiting for approval'
@@ -575,9 +586,10 @@ export function ChatFeed({
           />
         ) : (
           <div className="chat-feed-inner">
-            {messages.map((message, index) => {
-              const messageParts = parts[message.id] ?? []
-              if (message.role === 'user') {
+            {feedItems.map((item, index) => {
+              if (item.kind === 'user') {
+                const message = item.message
+                const messageParts = parts[message.id] ?? []
                 const messageText = replyText(messageParts)
                 return (
                   <UserMessage
@@ -619,15 +631,14 @@ export function ChatFeed({
                   />
                 )
               }
-              const isLast = index === messages.length - 1
-              const active = busy && isLast
+              const last = item.messages[item.messages.length - 1]
+              const active = busy && index === feedItems.length - 1 && last?.id === lastMessage?.id
               return (
-                <AssistantMessage
-                  key={message.id}
-                  message={message}
-                  parts={messageParts}
+                <AssistantTurn
+                  key={item.messages[0]?.id ?? `turn-${index}`}
+                  messages={item.messages}
+                  parts={parts}
                   busy={active}
-                  continuation={messages[index - 1]?.role === 'assistant'}
                   statusLabel={active && !compacting ? statusLabel : null}
                   onRevertMessage={onRevertMessage}
                 />

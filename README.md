@@ -33,7 +33,9 @@ This is an independent community project. It is **not affiliated with, endorsed 
 
 Every browser tool works from any opencode session — panel, TUI, or `opencode run` — because the tools live in the opencode plugin, not in the extension. Multiple opencode processes are fine: the first binds the bridge port, later ones join through it.
 
-Each side panel is bound to its Chrome window. Browser tools for that session stay in that window: tab lists, snapshots, screenshots, new tabs, and the working-tab halo are all window-scoped. "Follow the agent" is per window too, so it never moves another window's view. A second side panel gets its own session and its own window context. Sessions with no side panel (scheduled workflows, desktop-app sessions) get a dedicated automation window instead of acting on the window you are using. An idle session can move between windows; only a session that is actually running stays with the window that owns it, so the panel refuses to send into a run that is active in another window — wait for that run to finish or use a different session.
+Each side panel is bound to its Chrome window. Browser tools for that session stay in that window: tab lists, snapshots, screenshots, new tabs, and the working-tab halo are all window-scoped. "Follow the agent" is per window too, so it never moves another window's view. A second side panel gets its own session and its own window context. Sessions with no side panel (scheduled workflows, desktop-app sessions) get a dedicated automation window instead of acting on the window you are using. A session stays owned by its Chrome window while that window is open: another window cannot select, rebind, or unbind it, and a tab moved to another window stops being the agent's tab there. After that window closes, the session can attach to another window. When a remote CDP browser is configured it is a separate, single logical browser shared by sessions using that backend; local Chrome window isolation applies to the extension's own Chrome windows. Each panel resolves its host window when an action runs, so focus changes never reuse a cached window id.
+
+Browser-wide data tools (`browser_downloads` and cookie operations by URL, which Chrome stores per profile rather than per window) are not window-scoped.
 
 Routine browsing stays quiet: the working-tab halo is an overlay, the extension does not move your tabs into groups just to highlight them, viewport screenshots use Chrome's normal capture API, and normal input is debugger-free. The yellow debugging bar appears only for explicit DevTools-level actions (JavaScript execution, uploads, full-page screenshots, iframe scans, coordinate input, `real:true` input, or the Debugger console engine).
 
@@ -124,7 +126,7 @@ Set `cdpUrl` in `~/.config/opencode/browser-bridge.json` to drive another Chrome
 { "token": "…", "port": 8767, "cdpUrl": "http://127.0.0.1:9222" }
 ```
 
-Start that Chrome with `--remote-debugging-port=9222 --remote-allow-origins=*` (or run headless in Docker/on a VPS). The plugin forwards the URL to the extension, which connects over the DevTools protocol and serves `browser_*` tools from a second backend: snapshots, `find`, `js`, network/console capture over CDP, dialogs, storage, PDF, screenshots, device emulation, and uploads (paths must exist on the remote machine). Workflows keep running locally because the scheduler lives in the extension. Remove `cdpUrl` (or set it empty) to return to local Chrome. The remote Chrome must allow the extension origin, hence `--remote-allow-origins=*`.
+Start that Chrome with `--remote-debugging-port=9222 --remote-allow-origins=*` (or run headless in Docker/on a VPS). The plugin forwards the URL to the extension, which connects over the DevTools protocol and serves `browser_*` tools from a second backend: snapshots, `find`, `js`, network/console capture over CDP, dialogs, storage, PDF, screenshots, device emulation, and uploads (paths must exist on the remote machine). Workflows keep running locally because the scheduler lives in the extension. Local Chrome window isolation does not apply to this remote browser; it is one shared logical window, separate from the extension's Chrome windows. Remove `cdpUrl` (or set it empty) to return to local Chrome. The remote Chrome must allow the extension origin, hence `--remote-allow-origins=*`.
 
 ## Tests
 
@@ -172,6 +174,16 @@ npm run build
 ```
 
 The production build is written to `extension/.output/chrome-mv3`.
+
+### Design fidelity
+
+The side panel mirrors opencode's UI and UX. Read the upstream source before changing visual UI:
+
+- `packages/ui` for design tokens, component CSS, and icons.
+- `packages/desktop/crates/session-view` for the transcript, composer, timeline, and status labels.
+- `packages/tui/src/routes/session` for TUI behavior and command semantics.
+
+`extension/entrypoints/sidepanel/design/tokens.css` mirrors `packages/ui` color and theme tokens; `design/fonts.css` loads Inter and opencode's OpenMono code font. Use the `mohamad-taste` skill when upstream source does not settle a decision.
 
 Install the bridge plugin for local development:
 

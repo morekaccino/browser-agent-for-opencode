@@ -33,20 +33,30 @@ export async function refreshWindowId(): Promise<number | null> {
   }
 }
 
-/** The window id resolved so far, or a fresh answer when this panel has focus. */
+/**
+ * The window id resolved so far. While this panel has focus, always ask Chrome
+ * again: a cached id must not outlive a focus change between two windows.
+ */
 export async function getWindowId(): Promise<number | null> {
-  if (currentWindowId != null) return currentWindowId
   return refreshWindowId()
 }
 
-/** Call a method on the background service worker (single source of module state). */
-export async function callBackground<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  const windowId = await getWindowId()
+/**
+ * Call a method on the background service worker (single source of module state).
+ * Pass the action's windowId when it is already resolved so a focus change mid-action
+ * cannot redirect the call to another window.
+ */
+export async function callBackground<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  windowId?: number | null,
+): Promise<T> {
+  const targetWindowId = windowId === undefined ? await getWindowId() : windowId
   const response = (await browser.runtime.sendMessage({
     kind: 'internal',
     method,
     params,
-    ...(windowId != null ? { windowId } : {}),
+    ...(targetWindowId != null ? { windowId: targetWindowId } : {}),
   })) as { ok: true; result: T } | { ok: false; error: string } | undefined
   if (!response) throw new Error('no response from the background worker')
   if (!response.ok) throw new Error(response.error)

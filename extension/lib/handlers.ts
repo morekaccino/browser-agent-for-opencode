@@ -93,14 +93,21 @@ function agentTabFor(windowId?: number): number | undefined {
 }
 
 /** Light the halo (page + tab bar) on the tab the agent is working on; at most one per window. */
-async function markAgentTab(tabId: number): Promise<void> {
+async function markAgentTab(tabId: number, expectedWindowId?: number): Promise<void> {
+  if (expectedWindowId == null) {
+    throw new Error('this session is not attached to a Chrome window yet. Click inside the side panel and retry.')
+  }
   const tab = await browser.tabs.get(tabId).catch(() => null)
   if (!tab || tab.id == null || tab.windowId == null) return
+  if (tab.windowId !== expectedWindowId) {
+    forgetAgentTabInWindow(tabId, expectedWindowId)
+    throw new Error(`tab ${tabId} is in another Chrome window; this session is scoped to window ${expectedWindowId}`)
+  }
   const windowId = tab.windowId
   const previous = agentTabByWindow.get(windowId)
+  if (previous != null && previous !== tabId) forgetAgentTabInWindow(previous, windowId)
   agentTabByWindow.set(windowId, tabId)
   void sendHalo(tabId, true)
-  if (previous != null && previous !== tabId) void sendHalo(previous, false)
 
   // "follow the AI": switch this window's view to the working tab (opt-in).
   // The setting is per window, and this deliberately never focuses another
@@ -111,8 +118,8 @@ async function markAgentTab(tabId: number): Promise<void> {
         String(windowId)
       ]
       if (follow !== true) return
-      const latest = await browser.tabs.get(tabId)
-      if (latest.id == null) return
+      const latest = await browser.tabs.get(tabId).catch(() => null)
+      if (latest?.id == null || latest.windowId !== windowId) return
       await browser.tabs.update(latest.id, { active: true }).catch(() => {})
     } catch {
       /* tab gone */
@@ -126,10 +133,26 @@ export function forgetAgentWindow(windowId: number): void {
 }
 
 export function forgetTab(tabId: number): void {
+  let hadAgent = false
   for (const [windowId, id] of agentTabByWindow) {
-    if (id === tabId) agentTabByWindow.delete(windowId)
+    if (id === tabId) {
+      agentTabByWindow.delete(windowId)
+      hadAgent = true
+    }
   }
   snapshotBaselines.delete(tabId)
+  if (hadAgent) void sendHalo(tabId, false)
+}
+
+/**
+ * Drop one window's agent-tab state without touching another window's state
+ * or halo if the tab moved there and is now being used by that window.
+ */
+function forgetAgentTabInWindow(tabId: number, windowId: number): void {
+  const hadAgent = agentTabByWindow.get(windowId) === tabId
+  if (hadAgent) agentTabByWindow.delete(windowId)
+  snapshotBaselines.delete(tabId)
+  if (hadAgent && ![...agentTabByWindow.values()].includes(tabId)) void sendHalo(tabId, false)
 }
 
 /** Agent run finished — kill the page halo immediately. */
@@ -138,7 +161,9 @@ export async function clearAgentActivity(windowId?: number): Promise<void> {
   for (const win of windows) {
     const tabId = agentTabByWindow.get(win)
     agentTabByWindow.delete(win)
-    if (tabId != null) void sendHalo(tabId, false)
+    if (tabId == null) continue
+    const tab = await browser.tabs.get(tabId).catch(() => null)
+    if (tab?.windowId === win) void sendHalo(tabId, false)
   }
 }
 
@@ -204,13 +229,21 @@ export function formatTabList(
     .join('\n')
 }
 
-async function activateTab(tab: Browser.tabs.Tab): Promise<Browser.tabs.Tab> {
+async function activateTab(tab: Browser.tabs.Tab, expectedWindowId?: number): Promise<Browser.tabs.Tab> {
   if (tab.id == null) throw new Error('tab has no id')
+  if (expectedWindowId == null) {
+    throw new Error('this session is not attached to a Chrome window yet. Click inside the side panel and retry.')
+  }
+  if (tab.windowId !== expectedWindowId) {
+    throw new Error(`tab ${tab.id} is in another Chrome window; this session is scoped to window ${expectedWindowId}`)
+  }
   if (tab.active) return tab
   await browser.tabs.update(tab.id, { active: true })
   await sleep(150)
   const fresh = await browser.tabs.get(tab.id).catch(() => null)
-  if (!fresh?.active) throw new Error(`could not activate tab ${tab.id} for capture`)
+  if (!fresh?.active || fresh.windowId !== expectedWindowId) {
+    throw new Error(`could not activate tab ${tab.id} in Chrome window ${expectedWindowId} for capture`)
+  }
   return fresh
 }
 
@@ -235,9 +268,9 @@ function spacingForViewportCapture(): number {
   return 0
 }
 
-async function captureViewport(tab: Browser.tabs.Tab): Promise<string> {
-  const fresh = await activateTab(tab)
-  if (fresh.windowId == null) throw new Error('tab has no window')
+async function captureViewport(tab: Browser.tabs.Tab, windowId?: number): Promise<string> {
+  const fresh = await activateTab(tab, windowId)
+  if (windowId == null || fresh.windowId !== windowId) throw new Error('tab has no window')
   for (let attempt = 0; attempt < 2; attempt++) {
     const wait = spacingForViewportCapture()
     if (wait > 0) await sleep(wait)
@@ -303,11 +336,14 @@ function friendlyContentError(tabId: number, error: unknown): Error {
   return error instanceof Error ? error : new Error(msg)
 }
 
-async function waitForLoad(tabId: number, timeoutMs = 15000): Promise<void> {
+async function waitForLoad(tabId: number, timeoutMs = 15000, expectedWindowId?: number): Promise<void> {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
     const tab = await browser.tabs.get(tabId).catch(() => null)
     if (!tab) throw new Error(`tab ${tabId} disappeared`)
+    if (expectedWindowId != null && tab.windowId !== expectedWindowId) {
+      throw new Error(`tab ${tabId} is in another Chrome window; this session is scoped to window ${expectedWindowId}`)
+    }
     if (tab.status === 'complete') return
     await sleep(250)
   }
@@ -473,8 +509,11 @@ export async function handleRequest(
         windowId,
       })
       if (tab.id != null) await claimTab(sessionID, tab.id)
-      if (tab.id != null && tab.status !== 'complete') await waitForLoad(tab.id)
+      if (tab.id != null && tab.status !== 'complete') await waitForLoad(tab.id, 15000, windowId)
       const fresh = tab.id != null ? await browser.tabs.get(tab.id).catch(() => tab) : tab
+      if (fresh.windowId !== windowId) {
+        throw new Error(`tab ${fresh.id} moved to another Chrome window; this session is scoped to window ${windowId}`)
+      }
       return (
         `opened tab ${fresh.id}: ${fresh.title ?? ''} — ${fresh.url ?? ''}` +
         (sessionID && tab.id != null ? ' (opened by this session)' : '')
@@ -520,9 +559,16 @@ export async function handleRequest(
       const tabId = agentTabFor(windowId)
       if (tabId == null) throw new Error('the agent is not working on a tab right now')
       const tab = await browser.tabs.get(tabId).catch(() => null)
-      if (!tab || tab.id == null) throw new Error('the agent tab was closed')
+      if (!tab || tab.id == null) {
+        forgetAgentTabInWindow(tabId, windowId)
+        throw new Error('the agent tab was closed')
+      }
+      if (tab.windowId !== windowId) {
+        forgetAgentTabInWindow(tabId, windowId)
+        throw new Error(`the agent tab is no longer in Chrome window ${windowId}`)
+      }
       await browser.tabs.update(tab.id, { active: true })
-      if (tab.windowId != null) await browser.windows.update(tab.windowId, { focused: true }).catch(() => {})
+      await browser.windows.update(windowId, { focused: true }).catch(() => {})
       return `revealed tab ${tab.id}: ${tab.title ?? ''}`
     }
 
@@ -530,7 +576,7 @@ export async function handleRequest(
       if (readOnly) readOnlyBlocked('attaching local files to a page')
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       const paths = Array.isArray(params.paths) ? params.paths.map((p: unknown) => String(p)) : []
       if (paths.length === 0) throw new Error('paths is required (absolute file paths on this machine)')
       let selector: string
@@ -572,7 +618,7 @@ export async function handleRequest(
     case 'snapshot': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       const requested = params.mode === 'roles' ? 'roles' : params.mode === 'diff' ? 'diff' : 'full'
       const contentMode = requested === 'roles' ? 'roles' : 'full'
       const page = await sendToContent<{ text: string; truncated: boolean; lineCount: number; refCount: number }>(
@@ -667,7 +713,7 @@ export async function handleRequest(
     case 'navigate': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       let url = String(params.url ?? '').trim()
       if (!url) throw new Error('url is required')
       if (readOnly && !['back', 'forward', 'reload'].includes(url) && isScriptUrl(url)) {
@@ -683,15 +729,18 @@ export async function handleRequest(
         if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`
         await browser.tabs.update(tab.id, { url })
       }
-      await waitForLoad(tab.id)
+      await waitForLoad(tab.id, 15000, windowId)
       const fresh = await browser.tabs.get(tab.id).catch(() => tab)
+      if (fresh.windowId !== windowId) {
+        throw new Error(`tab ${tab.id} moved to another Chrome window; this session is scoped to window ${windowId}`)
+      }
       return `navigated to ${fresh.title ?? ''} — ${fresh.url ?? ''}`
     }
 
     case 'click': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       const mods = parseModifierList(params.modifiers)
       const byPoint = typeof params.x === 'number' && typeof params.y === 'number'
       if ((byPoint || mods.names.length > 0) && readOnly) {
@@ -728,7 +777,7 @@ export async function handleRequest(
     case 'wait_for': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       return await sendToContent<string>(tab.id, method, params)
     }
 
@@ -736,7 +785,7 @@ export async function handleRequest(
       if (!params.query && !params.role) throw new Error('browser_find needs query, role, or both')
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       return await sendToContent<string>(tab.id, 'find', {
         query: params.query,
         role: params.role,
@@ -748,7 +797,7 @@ export async function handleRequest(
       if (readOnly) readOnlyBlocked('drag-and-drop')
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       const pointFor = async (prefix: 'from' | 'to'): Promise<{ x: number; y: number; description: string }> => {
         const px = params[`${prefix}_x`]
         const py = params[`${prefix}_y`]
@@ -799,7 +848,7 @@ export async function handleRequest(
     case 'hover': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       const real = params.real === true
       const byPoint = typeof params.x === 'number' && typeof params.y === 'number'
       if (!real && !byPoint) {
@@ -829,7 +878,7 @@ export async function handleRequest(
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
       if (readOnly && params.submit) readOnlyBlocked('submitting a form')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       if (typeof params.x === 'number' && typeof params.y === 'number') {
         const text = String(params.text ?? '')
         const clear = params.clear !== false
@@ -865,7 +914,7 @@ export async function handleRequest(
       if (readOnly && (combo.key === 'Enter' || combo.key === ' ')) {
         readOnlyBlocked(`pressing ${JSON.stringify(combo.key)}, because it can submit or activate a control`)
       }
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       const byPoint = typeof params.x === 'number' && typeof params.y === 'number'
       const useCdp = params.real === true || combo.mask !== 0 || byPoint
       if (!useCdp) {
@@ -924,7 +973,7 @@ export async function handleRequest(
       if (tab.id == null) throw new Error('tab has no id')
       const expression = String(params.expression ?? '')
       if (!expression) throw new Error('expression is required')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
 
       // Agent-supplied JavaScript is only ever executed through the Debugger
       // API (Runtime.evaluate). This is the documented MV3 exemption for
@@ -959,7 +1008,7 @@ export async function handleRequest(
       if (tab.id == null) throw new Error('tab has no id')
       const code = String(params.code ?? '')
       if (!code.trim()) throw new Error('code is required (or pass helper to run a saved helper)')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       let result: { text: string; isError: boolean }
       let note = ''
       try {
@@ -1058,7 +1107,7 @@ export async function handleRequest(
         if (clearing && readOnly) readOnlyBlocked(`clearing ${isSession ? 'sessionStorage' : 'localStorage'}`)
         const tab = await resolve(tabIdParam)
         if (tab.id == null) throw new Error('tab has no id')
-        await markAgentTab(tab.id)
+        await markAgentTab(tab.id, windowId)
         return await sendToContent<string>(tab.id, clearing ? 'storage_clear' : 'storage_list', {
           storage: isSession ? 'session' : 'local',
           prefix: typeof params.prefix === 'string' ? params.prefix : undefined,
@@ -1074,7 +1123,7 @@ export async function handleRequest(
     case 'device': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       if (params.action === 'reset') {
         if (isAttached(tab.id)) {
           await browser.debugger.sendCommand({ tabId: tab.id }, 'Emulation.clearDeviceMetricsOverride').catch(() => {})
@@ -1116,7 +1165,7 @@ export async function handleRequest(
     case 'pdf': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       const scale = typeof params.scale === 'number' ? params.scale : undefined
       if (scale != null && (!Number.isFinite(scale) || scale < 0.1 || scale > 2)) {
         throw new Error('scale must be between 0.1 and 2')
@@ -1148,7 +1197,7 @@ export async function handleRequest(
     case 'screenshot': {
       const tab = await resolve(tabIdParam)
       if (tab.id == null) throw new Error('tab has no id')
-      await markAgentTab(tab.id)
+      await markAgentTab(tab.id, windowId)
       // Automatic page context always uses the debugger-free viewport path,
       // even if an older client sends full_page:true.
       const fullPage = params.full_page === true && params.context_only !== true
@@ -1166,8 +1215,11 @@ export async function handleRequest(
       try {
         if (!fullPage && !isPinned(tab.id)) {
           try {
-            const base64 = await captureViewport(tab)
+            const base64 = await captureViewport(tab, windowId)
             const fresh = await browser.tabs.get(tab.id).catch(() => tab)
+            if (fresh.windowId !== windowId) {
+              throw new Error(`tab ${tab.id} moved to another Chrome window; this session is scoped to window ${windowId}`)
+            }
             return makeScreenshotResult(base64, fresh, annotation, annotationError)
           } catch (error) {
             throw new Error(
@@ -1178,11 +1230,17 @@ export async function handleRequest(
         }
         let fresh: Browser.tabs.Tab
         try {
-          fresh = await activateTab(tab)
+          fresh = await activateTab(tab, windowId)
         } catch {
-          fresh = tab
+          fresh = await browser.tabs.get(tab.id).catch(() => tab)
+          if (fresh.windowId !== windowId) {
+            throw new Error(`tab ${tab.id} moved to another Chrome window; this session is scoped to window ${windowId}`)
+          }
         }
         if (fresh.id == null) throw new Error('tab has no id')
+        if (fresh.windowId !== windowId) {
+          throw new Error(`tab ${fresh.id} moved to another Chrome window; this session is scoped to window ${windowId}`)
+        }
         try {
           const base64 = await debuggerScreenshot(fresh.id, fullPage)
           return makeScreenshotResult(base64, fresh, annotation, annotationError)

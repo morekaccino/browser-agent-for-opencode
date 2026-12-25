@@ -39,6 +39,21 @@ async function readMaps(): Promise<[Record<string, number>, Record<string, strin
 }
 
 /**
+ * True when the Chrome window still exists. If Chrome cannot answer, return
+ * true: callers fail closed and never treat an unreadable binding as released.
+ */
+export async function isWindowAlive(windowId: number): Promise<boolean> {
+  if (!Number.isInteger(windowId)) return false
+  try {
+    const windows = await browser.windows.getAll()
+    if (!Array.isArray(windows) || windows.length === 0) return true
+    return windows.some((win) => win.id === windowId)
+  } catch {
+    return true
+  }
+}
+
+/**
  * Bind a session to one Chrome window. Returns false while a different live
  * window owns it. Sessions never move between live windows.
  */
@@ -46,11 +61,14 @@ export async function bindSessionWindow(sessionID: string, windowId: number): Pr
   if (!sessionID || !Number.isInteger(windowId)) return false
   return withLock(async () => {
     const [sessionWindows, windowSessions] = await readMaps()
+    // Fail closed: never bind a session to a window Chrome cannot confirm.
+    if (!(await isWindowAlive(windowId))) return false
 
     const previousWindow = sessionWindows[sessionID]
     if (previousWindow != null && previousWindow !== windowId) {
-      const existing = await browser.windows.get(previousWindow).catch(() => null)
-      if (existing?.id != null) return false
+      // Fail closed: a closed window releases the session, an unreadable
+      // window list never lets a second window steal it.
+      if (await isWindowAlive(previousWindow)) return false
       if (windowSessions[String(previousWindow)] === sessionID) delete windowSessions[String(previousWindow)]
     }
 
@@ -93,8 +111,7 @@ export async function sessionForWindow(windowId?: number | null): Promise<string
 export async function sessionOwnedByOtherWindow(sessionID: string, windowId: number): Promise<boolean> {
   const bound = await windowForSession(sessionID)
   if (bound == null || bound === windowId) return false
-  const existing = await browser.windows.get(bound).catch(() => null)
-  return existing?.id != null
+  return isWindowAlive(bound)
 }
 
 /** Sessions already owned by a different live window; a new panel skips these. */
@@ -103,9 +120,12 @@ export async function sessionsBoundToOtherWindows(windowId: number): Promise<Set
     sessionWindowsItem.getValue().catch((): Record<string, number> => ({})),
     browser.windows.getAll().catch(() => null),
   ])
-  // If the window list is unavailable, fail closed and treat every other bound
-  // session as taken rather than risk stealing one from another window.
-  const live = windows ? new Set(windows.map((win) => win.id).filter((id): id is number => id != null)) : null
+  // If the window list is unavailable or empty, fail closed and treat every
+  // other bound session as taken rather than risk stealing one.
+  const live =
+    Array.isArray(windows) && windows.length > 0
+      ? new Set(windows.map((win) => win.id).filter((id): id is number => id != null))
+      : null
   return new Set(
     Object.entries(map)
       .filter(([, boundWindow]) => boundWindow !== windowId && (live == null || live.has(boundWindow)))

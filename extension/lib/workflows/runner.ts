@@ -223,7 +223,7 @@ async function startRun(run: WorkflowRun): Promise<boolean> {
     workflow.allowSubmissions
       ? 'The user explicitly allowed this workflow to submit forms and send messages. Proceed, but never perform destructive or irreversible actions unless the prompt clearly asks for them.'
       : 'This is a read-only workflow. Do not submit forms, send messages, post content, complete purchases, delete data, or change account settings. The extension blocks native submissions, send/post-style controls, file uploads, and JavaScript execution; if a task requires one of those actions, stop and report exactly what you would do instead.',
-    'A dedicated Chrome window is reserved for this run and is separate from the user\'s windows. Use browser_navigate with no tab id to drive its initial tab, or open additional tabs with browser_tabs action=new. Do not target tabs outside that window unless the task explicitly requires it.',
+    'Browser tools for this run stay inside one dedicated Chrome window that is separate from the user\'s windows. Use browser_navigate with no tab id to drive its initial tab, or open additional tabs with browser_tabs action=new.',
     workflow.startUrl ? `Start by navigating to ${workflow.startUrl}.` : '',
     'When the task is complete, finish with a concise report of what you did, the outcome, and anything that failed.',
   ]
