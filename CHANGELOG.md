@@ -52,6 +52,11 @@
   fall back when a saved or workflow model or agent disappears.
 - Keep slash commands on the selected agent, and retry queued workflow runs
   every minute while opencode or the browser bridge recovers.
+- Make scheduled workflows fire reliably while Chrome stays open: late alarms
+  after sleep or clock changes run instead of being discarded as missed, a
+  one-minute heartbeat recovers delayed alarms, queued runs do not expire while
+  waiting behind an active run, and missed, skipped, or failed-to-start runs
+  send a notification and keep the scheduled time and reason in run history.
 - Add opencode-style `/` command and `@` skill/agent hints in the composer.
   Mentions send structured skills, agents, and files with prompts and commands.
 - Continue a session that started in the opencode app or the CLI in the side

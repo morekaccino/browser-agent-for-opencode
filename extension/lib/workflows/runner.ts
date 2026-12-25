@@ -31,7 +31,7 @@ import type { Schedule, Workflow, WorkflowModel, WorkflowRun, WorkflowTrigger } 
 import {
   WORKFLOW_ALARM,
   WORKFLOW_DEFAULT_TIMEOUT_MINUTES,
-  WORKFLOW_LATE_GRACE_MS,
+  WORKFLOW_HEARTBEAT_ALARM,
   WORKFLOW_MAX_SUMMARY,
   WORKFLOW_RETRY_MS,
   WORKFLOW_START_WINDOW_MS,
@@ -75,7 +75,6 @@ function makeRun(
     trigger,
     scheduledFor,
     queuedAt: now,
-    retryUntil: now + WORKFLOW_START_WINDOW_MS,
     timeoutAt: now + Math.max(1, workflow.timeoutMinutes || WORKFLOW_DEFAULT_TIMEOUT_MINUTES) * 60_000,
   }
 }
@@ -117,7 +116,29 @@ async function notify(title: string, message: string, run: WorkflowRun): Promise
   }
 }
 
-export async function scheduleAlarms(): Promise<void> {
+async function notifySkipped(run: WorkflowRun): Promise<void> {
+  const reason = run.error ?? 'the run was skipped'
+  const due = run.scheduledFor != null ? `Due ${formatTimestamp(run.scheduledFor)}. ` : ''
+  await notify(
+    `${reason.startsWith('missed') ? 'Workflow missed' : 'Workflow skipped'}: ${run.workflowName}`,
+    `${due}${reason.charAt(0).toUpperCase()}${reason.slice(1)}`,
+    run,
+  )
+}
+
+let alarmChain: Promise<void> = Promise.resolve()
+
+/** Serialize alarm writes so an older read cannot overwrite a newer schedule. */
+export function scheduleAlarms(): Promise<void> {
+  const result = alarmChain.then(doScheduleAlarms, doScheduleAlarms)
+  alarmChain = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  return result
+}
+
+async function doScheduleAlarms(): Promise<void> {
   try {
     const [workflows, runs] = await Promise.all([readWorkflows(), readRuns()])
     const now = Date.now()
@@ -145,6 +166,15 @@ export async function scheduleAlarms(): Promise<void> {
       await browser.alarms.create(WORKFLOW_ALARM, { when: Math.max(next, now + 30_000) })
     }
 
+    // A one-minute heartbeat makes the scheduler recover if a one-shot alarm is
+    // delayed or dropped (sleep, clock change, browser hiccup). The bridge tick
+    // already wakes the service worker at the same cadence.
+    if (workflows.some((workflow) => workflow.enabled)) {
+      await browser.alarms.create(WORKFLOW_HEARTBEAT_ALARM, { periodInMinutes: 1 })
+    } else {
+      await browser.alarms.clear(WORKFLOW_HEARTBEAT_ALARM)
+    }
+
     const hasActive = runs.some((run) => activeStatus(run.status))
     if (hasActive) {
       await browser.alarms.create(WORKFLOW_WATCH_ALARM, { periodInMinutes: 0.5 })
@@ -153,8 +183,8 @@ export async function scheduleAlarms(): Promise<void> {
     }
 
     await updateBadge()
-  } catch {
-    /* alarms/state unavailable */
+  } catch (error) {
+    console.error('[workflows] could not schedule alarms', error)
   }
 }
 
@@ -454,6 +484,17 @@ async function claimDueRuns(): Promise<ClaimResult> {
   )
 
   const claimed = await mutateWorkflows((workflows) => {
+    // Heal enabled workflows that lost their next occurrence (for example from
+    // older data or an interrupted write) instead of leaving them silent.
+    for (const workflow of workflows) {
+      if (!workflow.enabled) continue
+      if (workflow.nextRunAt != null && Number.isFinite(workflow.nextRunAt) && workflow.nextRunAt > 0) continue
+      const next = nextAfter(workflow.schedule, workflow.timezone, now)
+      workflow.nextRunAt = next
+      if (next == null) workflow.enabled = false
+      workflow.updatedAt = now
+    }
+
     const due = workflows
       .filter(
         (workflow) =>
@@ -467,9 +508,12 @@ async function claimDueRuns(): Promise<ClaimResult> {
 
     for (const workflow of due) {
       const scheduledFor = workflow.nextRunAt as number
-      const late = now - scheduledFor > WORKFLOW_LATE_GRACE_MS
 
-      if (late || busyWorkflows.has(workflow.id)) {
+      // Runs due while Chrome is open are never discarded as "missed": a late
+      // alarm (sleep, clock change, busy browser) still starts the workflow.
+      // Missed runs are recorded only by startup reconciliation after Chrome
+      // was closed at the scheduled time.
+      if (busyWorkflows.has(workflow.id)) {
         skipped.push({
           id: newId(),
           workflowId: workflow.id,
@@ -479,9 +523,7 @@ async function claimDueRuns(): Promise<ClaimResult> {
           scheduledFor,
           queuedAt: now,
           finishedAt: now,
-          error: late
-            ? 'missed — Chrome was not running at the scheduled time'
-            : 'skipped — the previous run is still active',
+          error: 'skipped — the previous run is still active',
         })
         const next = nextAfter(workflow.schedule, workflow.timezone, now)
         workflow.nextRunAt = next
@@ -504,7 +546,20 @@ async function claimDueRuns(): Promise<ClaimResult> {
     return { workflows, result: runs }
   })
 
-  for (const run of skipped) await appendRun(run)
+  const latestByWorkflow = new Map<string, WorkflowRun>()
+  for (const run of existing) {
+    const latest = latestByWorkflow.get(run.workflowId)
+    if (!latest || run.queuedAt > latest.queuedAt) latestByWorkflow.set(run.workflowId, run)
+  }
+  for (const run of skipped) {
+    await appendRun(run)
+    // Notify once per run of skipped occurrences (for example while a long run
+    // holds the queue on a short schedule); history still keeps every entry.
+    const previous = latestByWorkflow.get(run.workflowId)
+    const repeated = previous?.status === 'skipped' && previous.error === run.error
+    latestByWorkflow.set(run.workflowId, run)
+    if (!repeated) await notifySkipped(run)
+  }
   for (const run of claimed) await appendRun(run)
   return { claimed, skipped }
 }
@@ -536,19 +591,28 @@ async function runTick(): Promise<void> {
 
   const now = Date.now()
   for (const run of queued) {
-    if (now > (run.retryUntil ?? run.queuedAt + WORKFLOW_START_WINDOW_MS)) {
-      await updateRun(run.id, {
+    // retryUntil is set when the run reaches the front of the queue, so time
+    // spent waiting behind an active run does not consume the retry window.
+    if (run.retryUntil != null && now > run.retryUntil) {
+      const minutes = Math.round(WORKFLOW_START_WINDOW_MS / 60_000)
+      const reason = `could not start within ${minutes} minutes: opencode server or browser bridge was unavailable`
+      const failed = await updateRun(run.id, {
         status: 'failed',
         finishedAt: now,
-        error: 'opencode server or browser bridge was unavailable',
+        error: reason,
       })
+      await notify(`Workflow failed: ${run.workflowName}`, reason, failed ?? run)
     }
   }
 
-  const next = queued.find(
-    (run) => now <= (run.retryUntil ?? run.queuedAt + WORKFLOW_START_WINDOW_MS),
-  )
-  if (next) await startRun(next)
+  const next = queued.find((run) => run.retryUntil == null || now <= run.retryUntil)
+  if (next) {
+    if (next.retryUntil == null) {
+      next.retryUntil = now + WORKFLOW_START_WINDOW_MS
+      await updateRun(next.id, { retryUntil: next.retryUntil })
+    }
+    await startRun(next)
+  }
 }
 
 export function kick(): void {
@@ -617,27 +681,32 @@ async function doReconcileBrowserStartup(): Promise<void> {
     workflowBootItem.getValue().catch(() => 0),
   ])
 
+  const missed: WorkflowRun[] = []
+
   for (const run of runs) {
     if (run.status === 'queued') {
       // A queued run created after this browser session started (e.g. the user
       // clicked "Run now" while startup reconciliation was still running) is
       // not stale — leave it for the scheduler.
       if (boot && run.queuedAt >= boot) continue
-      await updateRun(run.id, {
+      const updated = await updateRun(run.id, {
         status: 'skipped',
         finishedAt: now,
         error: 'missed — Chrome was closed before the run started',
       })
+      if (updated) missed.push(updated)
       continue
     }
     if (run.status !== 'running' && run.status !== 'waiting') continue
 
     if (!run.sessionId) {
-      await updateRun(run.id, {
+      const reason = 'Chrome was closed while the workflow was running'
+      const failed = await updateRun(run.id, {
         status: 'failed',
         finishedAt: now,
-        error: 'Chrome was closed while the workflow was running',
+        error: reason,
       })
+      await notify(`Workflow failed: ${run.workflowName}`, reason, failed ?? run)
       continue
     }
 
@@ -702,6 +771,7 @@ async function doReconcileBrowserStartup(): Promise<void> {
   })
 
   for (const run of skipped) await appendRun(run)
+  for (const run of [...missed, ...skipped]) await notifySkipped(run)
   await updateBadge()
   await scheduleAlarms()
   kick()
@@ -763,7 +833,13 @@ export function initWorkflowRunner(): void {
   initialized = true
 
   browser.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === WORKFLOW_ALARM || alarm.name === WORKFLOW_WATCH_ALARM) kick()
+    if (
+      alarm.name === WORKFLOW_ALARM ||
+      alarm.name === WORKFLOW_WATCH_ALARM ||
+      alarm.name === WORKFLOW_HEARTBEAT_ALARM
+    ) {
+      kick()
+    }
   })
 
   browser.runtime.onStartup.addListener(() => {

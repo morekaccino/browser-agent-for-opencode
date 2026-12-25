@@ -222,29 +222,33 @@ async function createWorkflow(raw: unknown, agentDraft: boolean): Promise<Workfl
 }
 
 async function updateWorkflow(id: string, raw: unknown, agentDraft: boolean): Promise<Workflow> {
-  const existing = await findWorkflow(id)
-  if (!existing) throw new Error('workflow not found')
-  if (agentDraft && (existing.source !== 'agent' || existing.enabled)) {
-    throw new Error('only disabled agent-created workflows can be updated; ask the user to edit this workflow')
-  }
-
   const patch =
     raw && typeof raw === 'object' && !Array.isArray(raw) && 'input' in (raw as Record<string, unknown>)
       ? (raw as { input: unknown }).input
       : raw
-  const merged = { ...existing, ...(patch as Record<string, unknown>) }
-  const updated = buildWorkflow(merged, { existing, agentDraft })
-  // Once the user reviews and enables an agent-created draft, it becomes a
-  // normal user workflow (the agent can no longer edit it).
-  if (!agentDraft && existing.source === 'agent' && updated.enabled) updated.source = 'user'
-
-  await mutateWorkflows((workflows) => ({
-    workflows: workflows.map((workflow) => (workflow.id === id ? updated : workflow)),
-    result: undefined,
-  }))
+  let updated: Workflow | null = null
+  await mutateWorkflows((workflows) => {
+    const existing = workflows.find((workflow) => workflow.id === id)
+    if (!existing) throw new Error('workflow not found')
+    if (agentDraft && (existing.source !== 'agent' || existing.enabled)) {
+      throw new Error('only disabled agent-created workflows can be updated; ask the user to edit this workflow')
+    }
+    // Build from the state inside the lock so a concurrent tick that advanced
+    // nextRunAt is not overwritten by a stale copy.
+    const merged = { ...existing, ...(patch as Record<string, unknown>) }
+    const next = buildWorkflow(merged, { existing, agentDraft })
+    // Once the user reviews and enables an agent-created draft, it becomes a
+    // normal user workflow (the agent can no longer edit it).
+    if (!agentDraft && existing.source === 'agent' && next.enabled) next.source = 'user'
+    updated = next
+    return {
+      workflows: workflows.map((workflow) => (workflow.id === id ? next : workflow)),
+      result: undefined,
+    }
+  })
   await scheduleAlarms()
   kick()
-  return updated
+  return updated!
 }
 
 async function deleteWorkflow(id: string): Promise<boolean> {

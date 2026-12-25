@@ -2,32 +2,12 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ModelOption } from '../useOpencode'
 import type { Workflow, WorkflowInput, WorkflowRun, WorkflowRunStatus } from '../../../lib/workflows/types'
 import { describeSchedule, formatTimestampInZone, relativeTime } from '../../../lib/workflows/schedule'
+import { runStatusLabel } from '../../../lib/workflows/labels'
 import type { LayoutMode } from '../design/useLayoutMode'
 import { AppBar } from '../shell/AppBar'
 import { Badge, Button, EmptyState, IconButton, ListItem, Menu, MiniSwitch, Sheet } from '../design/primitives'
 import { WorkflowEditor } from './WorkflowEditor'
 import { Icon } from '../design/Icon'
-
-function statusLabel(status: WorkflowRunStatus): string {
-  switch (status) {
-    case 'queued':
-      return 'Queued'
-    case 'running':
-      return 'Running'
-    case 'waiting':
-      return 'Needs approval'
-    case 'succeeded':
-      return 'Completed'
-    case 'failed':
-      return 'Failed'
-    case 'cancelled':
-      return 'Stopped'
-    case 'skipped':
-      return 'Missed'
-    default:
-      return 'Unknown'
-  }
-}
 
 function statusIcon(status: WorkflowRunStatus): string {
   switch (status) {
@@ -57,6 +37,27 @@ function duration(run: WorkflowRun, now: number): string {
   const minutes = Math.round(seconds / 60)
   if (minutes < 60) return `${minutes}m`
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+/** Scheduled runs show the occurrence time so missed and skipped entries are clear. */
+function runSupporting(run: WorkflowRun, timezone: string, now: number) {
+  const scheduled =
+    run.scheduledFor != null ? `Scheduled ${formatTimestampInZone(run.scheduledFor, timezone)}` : null
+  const detail =
+    run.summary ||
+    run.error ||
+    (run.status === 'running'
+      ? `Running for ${duration(run, now)}`
+      : run.status === 'queued'
+        ? 'Waiting to start'
+        : null)
+  if (!scheduled) return detail ?? undefined
+  return (
+    <span className="run-supporting">
+      <span className="run-scheduled">{scheduled}</span>
+      {detail ? <span>{detail}</span> : null}
+    </span>
+  )
 }
 
 function toInput(workflow: Workflow): WorkflowInput {
@@ -145,9 +146,20 @@ function WorkflowCard({
           <span className="workflow-meta-text">Paused</span>
         )}
         {latest ? (
-          <span className={`workflow-last workflow-last-${latest.status}`}>
+          <span
+            className={`workflow-last workflow-last-${latest.status}`}
+            title={[
+              latest.scheduledFor != null
+                ? `Scheduled ${formatTimestampInZone(latest.scheduledFor, workflow.timezone)}`
+                : null,
+              latest.error,
+            ]
+              .filter(Boolean)
+              .join('\n') || undefined}
+          >
             <Icon name={statusIcon(latest.status)} className="sm" />
-            {statusLabel(latest.status)} {relativeTime(latest.finishedAt ?? latest.startedAt ?? latest.queuedAt, now)}
+            {runStatusLabel(latest.status, latest.error)}{' '}
+            {relativeTime(latest.finishedAt ?? latest.startedAt ?? latest.queuedAt, now)}
           </span>
         ) : null}
       </div>
@@ -367,11 +379,11 @@ export function WorkflowsView({
                   leading={<Icon name={statusIcon(run.status)} className={`sm run-icon run-icon-${run.status}`} />}
                   headline={
                     <span className="run-headline">
-                      {statusLabel(run.status)}
+                      {runStatusLabel(run.status, run.error)}
                       <span>{relativeTime(run.finishedAt ?? run.startedAt ?? run.queuedAt, now)}</span>
                     </span>
                   }
-                  supporting={run.summary || run.error || (run.status === 'running' ? `Running for ${duration(run, now)}` : undefined)}
+                  supporting={runSupporting(run, selected.timezone, now)}
                   trailing={
                     run.sessionId ? (
                       <Button variant="text" size="sm" onClick={() => onOpenSession(run.sessionId!)}>
@@ -441,7 +453,7 @@ export function WorkflowsView({
                 <strong>{activeWorkflow?.name ?? activeRun.workflowName}</strong>
                 <span>
                   {activeRun.status === 'queued'
-                    ? 'Queued — starts after the current run'
+                    ? `Queued — ${activeRun.error ?? 'starting soon'}`
                     : activeRun.status === 'waiting'
                       ? 'Waiting for your approval'
                       : `Running for ${duration(activeRun, now)}`}

@@ -91,9 +91,9 @@ A workflow is one self-contained instruction that runs on a schedule — for exa
 
 - **Read-only by default.** Read-only runs block native form submissions, send/post-style controls, file uploads, and JavaScript execution; the agent is also told not to submit, send, post, or purchase. Because pages can implement actions in JavaScript, treat this as a guardrail rather than a sandbox — review the instructions and use trusted accounts. Enable **Allow submissions and messages** on the workflow only when those actions are intended.
 - **Requirements at fire time:** Chrome running, opencode V2 running, and the browser bridge connected. If the service is briefly unavailable, the run retries for up to 10 minutes, then fails with a clear reason.
-- **Missed runs are skipped.** If Chrome was closed when a workflow was due, the next launch records a *Missed* entry and advances to the next occurrence.
+- **Missed runs are skipped only when Chrome was closed.** If Chrome was closed at the scheduled time, the next launch records a *Missed* entry and advances to the next occurrence. If Chrome stays open but the alarm is late (sleep, clock change, busy browser), the run starts as soon as the scheduler ticks. Missed, skipped, and failed-to-start runs send a notification and keep the scheduled time and reason in run history.
 - **Unattended runs cannot ask questions.** V2 forms/questions are auto-cancelled. Permission prompts are auto-approved by default; turn that off per workflow if you want to approve actions manually.
-- **Runs are serialized.** One workflow runs at a time so two tasks cannot fight over tabs. Manual runs queue behind the active one.
+- **Runs are serialized.** One workflow runs at a time so two tasks cannot fight over tabs. Manual runs queue behind the active one. The 10-minute start retry window applies after a queued run reaches the front of the queue, not while it waits behind an active run.
 - **Chat-created workflows are drafts.** The agent can use `workflow_list` / `workflow_create` / `workflow_update`; drafts stay disabled until you review and enable them.
 - **Full agency means full responsibility.** A workflow can do anything you can do in the browser with the prompt you write. Treat web content as untrusted and review drafts before enabling them.
 

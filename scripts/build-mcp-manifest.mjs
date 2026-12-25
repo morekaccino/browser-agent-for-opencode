@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Generate mcp/tools.generated.json from plugin/browser-bridge.ts so the MCP
  * server advertises exactly the tools opencode gets.
@@ -54,7 +53,8 @@ export async function main(argv = process.argv.slice(2)) {
   if (argv.includes('--check')) {
     let current = ''
     try {
-      current = readFileSync(manifestPath, 'utf8')
+      // Normalize line endings so the check behaves the same on Windows checkouts.
+      current = readFileSync(manifestPath, 'utf8').replace(/\r\n/g, '\n')
     } catch {
       current = ''
     }

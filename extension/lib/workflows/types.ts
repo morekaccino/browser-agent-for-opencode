@@ -84,9 +84,9 @@ export interface WorkflowInput {
 
 export const WORKFLOW_ALARM = 'workflow-run'
 export const WORKFLOW_WATCH_ALARM = 'workflow-watch'
+export const WORKFLOW_HEARTBEAT_ALARM = 'workflow-heartbeat'
 export const WORKFLOW_RETRY_MS = 60_000
 export const WORKFLOW_START_WINDOW_MS = 10 * 60_000
-export const WORKFLOW_LATE_GRACE_MS = 5 * 60_000
 export const WORKFLOW_DEFAULT_TIMEOUT_MINUTES = 30
 export const WORKFLOW_MAX_RUNS = 200
 export const WORKFLOW_MAX_RUNS_PER_WORKFLOW = 25
